@@ -178,6 +178,115 @@ namespace SkyShare.Planner.Runtime {
             return ms.ToArray();
         }
 
+        // ---- calibration nights: darks timeline ------------------------------------
+
+        /// <summary>
+        /// The calibration-night chart: one row per dark set with a bar wherever that set
+        /// is exposing, over the same twilight shading, with start / until / done lines.
+        /// Same look as the bot's night_chart.render_darks_png.
+        /// </summary>
+        public static byte[] RenderDarksPng(NightPlan plan, DarksEstimate est, Site site, TimeZoneInfo? zone = null) {
+            byte[]? png = null; Exception? error = null;
+            var thread = new Thread(() => {
+                try { png = RenderDarks(plan, est, site, zone ?? TimeZoneInfo.Local); } catch (Exception e) { error = e; }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.IsBackground = true;
+            thread.Start();
+            thread.Join();
+            if (error != null) throw error;
+            return png!;
+        }
+
+        private static byte[] RenderDarks(NightPlan plan, DarksEstimate est, Site site, TimeZoneInfo zone) {
+            const double T = NightChart.T + 14; // room for the start / until labels under the subtitle
+            var w = est.Window;
+            var sets = est.Sets;
+            var n = Math.Max(1, sets.Count);
+            double plotH = Math.Min(440, Math.Max(180, 46 * n + 60));
+            var title = $"Calibration night {w.Night:yyyy-MM-dd}" + (string.IsNullOrWhiteSpace(plan.Client) ? "" : $" — {plan.Client}");
+            var subtitle = $"darks estimate · {est.FrameCount} frames · {NightSummary.Hours(est.Seconds)} of exposures";
+            var from = (est.Start < w.Sunset ? est.Start : w.Sunset).AddMinutes(-30);
+            var to = new[] { w.Sunrise, est.Finish, est.Until }.Max().AddMinutes(30);
+            var rows = Math.Min(sets.Count, MaxLegendRows + 1);
+            var H = (int)(T + plotH + 34 + rows * 18 + 12);
+            double plotW = W - L - R;
+            double X(DateTime t) => L + (t - from).TotalMinutes / (to - from).TotalMinutes * plotW;
+            double RowY(int i) => T + (i + 0.5) / n * plotH;   // centre of set i's row, set 1 at the top
+            var rowH = plotH / n * 0.6;
+
+            var visual = new DrawingVisual();
+            using (var dc = visual.RenderOpen()) {
+                dc.DrawRectangle(Brush("#16181f"), null, new Rect(0, 0, W, H));
+
+                // Sky: shade by sun altitude, like the altitude chart.
+                for (var t = from; t < to; t = t.AddMinutes(5)) {
+                    var sun = NightEstimator.SunAltitude(site, zone, t.AddMinutes(2.5));
+                    var c = sun > -0.833 ? "#3a3f50" : sun > -6 ? "#30354a" : sun > -12 ? "#282c3f" : sun > -18 ? "#212435" : "#1a1c28";
+                    dc.DrawRectangle(Brush(c), null, new Rect(X(t), T, X(t.AddMinutes(5)) - X(t) + 0.6, plotH));
+                }
+
+                // Grid: time every hour; row numbers on the left.
+                var grid = new Pen(Brush("#3c4155"), 1) { DashStyle = new DashStyle(new double[] { 2, 4 }, 0) };
+                for (var h = new DateTime(from.Year, from.Month, from.Day, from.Hour, 0, 0).AddHours(1); h < to; h = h.AddHours(1)) {
+                    dc.DrawLine(grid, new Point(X(h), T), new Point(X(h), T + plotH));
+                    Text(dc, h.ToString("HH:mm"), X(h), T + plotH + 6, 12, "#9aa0b4", align: 0);
+                }
+                for (int i = 0; i < sets.Count; i++)
+                    Text(dc, $"{i + 1}", L - 6, RowY(i), 12, "#9aa0b4", align: 1, vcenter: true);
+
+                Text(dc, $"dusk {w.Dusk:HH:mm}", X(w.Dusk) - 4, T + plotH - 18, 11, "#7d8398", align: 1);
+                Text(dc, $"dawn {w.Dawn:HH:mm}", X(w.Dawn) + 4, T + plotH - 18, 11, "#7d8398");
+
+                // One row per dark set: a bar wherever that set is exposing.
+                for (int i = 0; i < sets.Count; i++) {
+                    var color = Brush(Palette[i % Palette.Length]);
+                    foreach (var b in sets[i].Blocks) {
+                        var x0 = X(b.Start);
+                        dc.DrawRectangle(color, null, new Rect(x0, RowY(i) - rowH / 2, Math.Max(1.5, X(b.End) - x0), rowH));
+                    }
+                }
+
+                void LabelAt(DateTime t, double y, string s, double size, string color) =>
+                    Text(dc, s, Math.Min(X(t) + 4, W - R - Measure(s, size, false)), y, size, color);
+
+                var change = new Pen(Brush("#c8ccd8"), 1) { DashStyle = new DashStyle(new double[] { 4, 3 }, 0) };
+                dc.DrawLine(change, new Point(X(est.Start), T - 4), new Point(X(est.Start), T + plotH));
+                LabelAt(est.Start, T - 18, $"start {est.Start:HH:mm}", 12, "#c8ccd8");
+                if (est.HasRepeat) {
+                    var limit = new Pen(Brush("#E57373"), 1.2) { DashStyle = new DashStyle(new double[] { 6, 4 }, 0) };
+                    dc.DrawLine(limit, new Point(X(est.Until), T - 4), new Point(X(est.Until), T + plotH));
+                    LabelAt(est.Until, T - 18, $"until {est.UntilText}", 12, "#E57373");
+                }
+                dc.DrawLine(change, new Point(X(est.Finish), T - 4), new Point(X(est.Finish), T + plotH));
+                LabelAt(est.Finish, T + plotH - 36, $"done ~{est.Finish:HH:mm}", 11, "#c8ccd8");
+
+                Text(dc, title, L, 8, 20, "#e8eaf0", bold: true);
+                Text(dc, subtitle, L, 32, 12, "#9aa0b4");
+
+                // Legend: swatch, set, frames + time.
+                double ly = T + plotH + 30, descX = L + 400;
+                for (int i = 0; i < sets.Count; i++) {
+                    var e = sets[i];
+                    var y = ly + i * 18;
+                    if (i == MaxLegendRows && sets.Count > MaxLegendRows + 1) { Text(dc, $"… {sets.Count - i} more", L, y, 12, "#9aa0b4"); break; }
+                    dc.DrawRectangle(Brush(Palette[i % Palette.Length]), null, new Rect(L, y + 4, 18, 8));
+                    Text(dc, Fit($"{i + 1}. {e.Label()}", 13, 360), L + 26, y, 13, "#e8eaf0", bold: true);
+                    var when = e.Blocks.Count > 0 ? $"{e.Blocks[0].Start:HH:mm}–{e.Blocks[^1].End:HH:mm}" : "not reached";
+                    var desc = $"{e.Frames} frame(s) · {NightSummary.Hours(e.Seconds)} · {when}";
+                    Text(dc, Fit(desc, 13, W - R - descX), descX, y, 13, e.Frames > 0 ? "#c8ccd8" : "#E57373");
+                }
+            }
+
+            var bmp = new RenderTargetBitmap(W, H, 96, 96, PixelFormats.Pbgra32);
+            bmp.Render(visual);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(bmp));
+            using var ms = new MemoryStream();
+            enc.Save(ms);
+            return ms.ToArray();
+        }
+
         /// <summary>Draws the curve, breaking it where the target is below the horizon.</summary>
         private static void Polyline(DrawingContext dc, Pen pen, IEnumerable<(DateTime Time, double Altitude)> pts,
                                      Func<DateTime, double> x, Func<double, double> y) {

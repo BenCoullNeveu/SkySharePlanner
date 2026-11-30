@@ -372,7 +372,7 @@ namespace SkyShare.Planner.Core {
         }
 
         /// <summary>When the sun goes below / comes back above altDeg between noon and the next noon; null if it never does.</summary>
-        private static (DateTime Down, DateTime Up)? Crossing(Site site, TimeZoneInfo zone, DateTime noon, double altDeg) {
+        internal static (DateTime Down, DateTime Up)? Crossing(Site site, TimeZoneInfo zone, DateTime noon, double altDeg) {
             DateTime? down = null, up = null;
             var prev = SunAltitude(site, zone, noon);
             for (int m = 1; m <= 24 * 60; m++) {

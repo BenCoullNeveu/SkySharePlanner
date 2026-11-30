@@ -53,10 +53,13 @@
     <DataTemplate DataType="{x:Type local:SessionComplete}">
         <nina:SequenceBlockView>
             <nina:SequenceBlockView.SequenceItemContent>
-                <StackPanel Orientation="Horizontal">
-                    <TextBlock VerticalAlignment="Center" Opacity="0.7"
-                               Text="Writes the session manifest for SkyStack " />
-                    <TextBlock VerticalAlignment="Center" Text="{Binding LastManifest}" />
+                <StackPanel Orientation="Vertical">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock VerticalAlignment="Center" Opacity="0.7"
+                                   Text="Writes the session manifest for SkyStack, then previews the next night " />
+                        <TextBlock VerticalAlignment="Center" Text="{Binding LastManifest}" />
+                    </StackPanel>
+                    <TextBlock Margin="0,4,0,0" Opacity="0.7" TextWrapping="Wrap" Text="{Binding NextNight}" />
                 </StackPanel>
             </nina:SequenceBlockView.SequenceItemContent>
         </nina:SequenceBlockView>
@@ -335,6 +338,11 @@
                 <TextBlock Margin="20,0,0,0" VerticalAlignment="Center" Text="with framing" />
                 <CheckBox Margin="6,0,0,0" VerticalAlignment="Center" IsChecked="{Binding Settings.SendFramingPreview}"
                           ToolTip="Attach a sky-survey cutout of each target with the camera frame drawn at its rotation." />
+            </StackPanel>
+            <StackPanel Style="{StaticResource Row}">
+                <TextBlock Style="{StaticResource Lbl}" Text="Preview the next night at session end" />
+                <CheckBox VerticalAlignment="Center" IsChecked="{Binding Settings.SendNextNightPreview}"
+                          ToolTip="Session Complete posts a brief preview of the next night: its SkyShare plan if one is in the plans folder, otherwise what Target Scheduler would run." />
             </StackPanel>
             <TextBlock Opacity="0.7" Margin="0,4,0,2" Text="Overheads for the estimate only (they don't change the sequence):" />
             <StackPanel Style="{StaticResource Row}">

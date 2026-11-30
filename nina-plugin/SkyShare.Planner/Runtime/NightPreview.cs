@@ -21,7 +21,11 @@ namespace SkyShare.Planner.Runtime {
             try {
                 var astro = profile.ActiveProfile.AstrometrySettings;
                 var site = new Site(astro.Latitude, astro.Longitude);
-                var est = await Task.Run(() => NightEstimator.Estimate(plan, site, settings, notBefore: DateTime.Now));
+                if (plan.Targets.Count == 0) {
+                    if (plan.Darks.Sets.Count > 0) await PublishDarks(plan, planPath, site, settings);
+                    return;
+                }
+                var est =await Task.Run(() => NightEstimator.Estimate(plan, site, settings, notBefore: DateTime.Now));
                 var markdown = NightSummary.Markdown(plan, est, settings);
 
                 byte[]? png = null;
@@ -70,6 +74,37 @@ namespace SkyShare.Planner.Runtime {
             } catch (Exception e) {
                 StatusReporter.Warn("night_estimate_failed", $"could not estimate the night: {e.Message}");
             }
+        }
+
+        /// <summary>Calibration night: the darks timeline chart (same file name and event as the altitude chart).</summary>
+        private static async Task PublishDarks(NightPlan plan, string planPath, Site site, EstimateSettings settings) {
+            var est = await Task.Run(() => DarksEstimator.Estimate(plan, site, settings, notBefore: DateTime.Now));
+            var caption = DarksEstimator.Caption(est);
+            var files = new System.Collections.Generic.List<StatusReporter.Attachment>();
+            string? imageName = null;
+            try {
+                var png = await Task.Run(() => NightChart.RenderDarksPng(plan, est, site));
+                var imagePath = Path.ChangeExtension(planPath, null) + ".night.png";
+                await File.WriteAllBytesAsync(imagePath, png);
+                imageName = Path.GetFileName(imagePath);
+                files.Add(new StatusReporter.Attachment(png, imageName));
+            } catch (Exception e) {
+                StatusReporter.Warn("night_chart_failed", $"could not draw the darks chart: {e.Message}");
+            }
+            var summary = $"calibration night estimate: {est.FrameCount} dark frame(s), {NightSummary.Hours(est.Seconds)} of exposures, " +
+                          $"{est.Start:HH:mm} to ~{est.Finish:HH:mm}";
+            StatusReporter.ReportWithImages("night_estimate", summary, caption, files, new {
+                image = imageName, calibration = true,
+                dusk = est.Window.Dusk, dawn = est.Window.Dawn, start = est.Start, until = est.Until, finish = est.Finish,
+                rounds = est.Rounds,
+                sets = est.Sets.Select(s => new {
+                    exposure = s.Set.Exposure, gain = s.Set.Gain, repeat = s.Set.Repeat,
+                    frames = s.Frames, seconds = s.Seconds,
+                }),
+                notes = est.Notes,
+                markdown = caption,
+            });
+            foreach (var n in est.Notes) StatusReporter.Warn("darks_estimate", n);
         }
     }
 }

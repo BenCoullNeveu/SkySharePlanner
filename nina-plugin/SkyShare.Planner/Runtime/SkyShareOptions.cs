@@ -75,6 +75,9 @@ namespace SkyShare.Planner.Runtime {
         /// <summary>Attach a sky-survey cutout per target with the camera frame at its rotation.</summary>
         public bool SendFramingPreview { get => B(true); set => Set(value); }
 
+        /// <summary>Session Complete posts a brief preview of the next night: its plan, or Target Scheduler as the fallback.</summary>
+        public bool SendNextNightPreview { get => B(true); set => Set(value); }
+
         /// <summary>Slew, plate solve, center and rotate, per target.</summary>
         public double SlewCenterMinutes { get => D(3); set => Set(Math.Clamp(value, 0, 60)); }
         public double AutofocusMinutes { get => D(4); set => Set(Math.Clamp(value, 0, 60)); }

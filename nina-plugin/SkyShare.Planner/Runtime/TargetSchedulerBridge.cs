@@ -19,7 +19,8 @@ namespace SkyShare.Planner.Runtime {
     ///
     /// The preview works on in-memory copies of the projects; it never writes to the
     /// TS database. Completion "before" is read before the preview runs, "after" from
-    /// the same objects once the preview has counted its frames.
+    /// the same objects once the preview has counted its frames (with frames still
+    /// waiting for delayed grading counted as accepted, as TS does before grading).
     /// </summary>
     public static class TargetSchedulerBridge {
         private const string Ns = "NINA.Plugin.TargetScheduler.";
@@ -43,16 +44,34 @@ namespace SkyShare.Planner.Runtime {
 
             // Snapshot targets and their completion before the preview counts frames.
             var targets = new List<(dynamic Target, dynamic Project, string Key, double Before)>();
+            // With delayed grading, an exposure plan below the delay threshold has ungraded frames
+            // (Accepted < Acquired) and TS counts its progress on Acquired. The preview adds frames to
+            // both counts; once it crosses the threshold TS switches to Accepted and the ungraded
+            // backlog drops out, so "after" could read lower than "before". Remember that backlog.
+            var ungraded = new List<(dynamic Exposure, int Backlog)>();
             foreach (dynamic p in list) {
+                dynamic helper = p.ExposureCompletionHelper;
                 foreach (dynamic t in p.Targets) {
                     t.IsPreview = true;
                     string key = $"{(int)p.DatabaseId}/{(int)t.DatabaseId}";
-                    targets.Add((t, p, key, (double)p.ExposureCompletionHelper.PercentComplete(t)));
+                    targets.Add((t, p, key, (double)helper.PercentComplete(t)));
+                    foreach (IEnumerable plansOf in new[] { (IEnumerable)t.ExposurePlans, (IEnumerable)t.CompletedExposurePlans }) {
+                        foreach (dynamic e in plansOf) {
+                            int backlog = (int)e.Acquired - (int)e.Accepted;
+                            if (backlog > 0 && (bool)helper.IsProvisionalPercentComplete(e))
+                                ungraded.Add((e, backlog));
+                        }
+                    }
                 }
             }
 
             var method = previewType.GetMethod("GetPlanPreview")!;
             var plans = (IEnumerable)method.Invoke(Activator.CreateInstance(previewType), new object?[] { at, profileService, prefs, projects })!;
+
+            // Count the ungraded frames as accepted, so "after" uses the same basis as "before"
+            // whichever side of the threshold the preview ends on. In-memory copies only: the
+            // preview never writes to the TS database.
+            foreach (var (e, backlog) in ungraded) e.Accepted = (int)e.Accepted + backlog;
 
             var frames = new List<TsFrame>();
             foreach (dynamic plan in plans) {

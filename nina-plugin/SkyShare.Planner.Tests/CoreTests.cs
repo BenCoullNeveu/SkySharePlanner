@@ -588,6 +588,94 @@ namespace SkyShare.Planner.Tests {
         }
     }
 
+    public class DarksEstimatorTests {
+        private static readonly Site Site = new(45.5, -73.6);
+        private static readonly TimeZoneInfo Zone = TimeZoneInfo.FindSystemTimeZoneById("America/Toronto");
+
+        private static NightPlan Calibration(string order = DarkPlanner.FixedFirst, string until = DarkPlanner.AstronomicalDawn) => new() {
+            Night = "2026-11-12", Client = "Calibration",
+            Darks = new DarkSettings {
+                Order = order, Until = until, Temperature = -10,
+                Sets = {
+                    new DarkSet { Exposure = 10, Count = 5, Gain = 100 },
+                    new DarkSet { Exposure = 5, Count = 5, Gain = 0 },
+                    new DarkSet { Exposure = 20, Count = 1, Gain = 100, Repeat = true },
+                    new DarkSet { Exposure = 15, Count = 2, Gain = 0, Repeat = true },
+                },
+            },
+        };
+
+        [Test]
+        public void Matches_the_bot_script_for_the_calibration_example() {
+            // Reference: night_chart.estimate_darks on examples/2026-11-12_Calibration.plan.json, same site.
+            var est = DarksEstimator.Estimate(Calibration(), Site, new EstimateSettings(), Zone);
+            Assert.That(est.Start, Is.EqualTo(new DateTime(2026, 11, 12, 18, 10, 0)).Within(TimeSpan.FromMinutes(2)));
+            Assert.That(est.Until, Is.EqualTo(new DateTime(2026, 11, 13, 5, 9, 0)).Within(TimeSpan.FromMinutes(2)));
+            Assert.That(est.Sets.Select(s => s.Frames).Take(2), Is.EqualTo(new[] { 5, 5 }));
+            Assert.That(est.Sets[2].Frames, Is.EqualTo(607).Within(10));
+            Assert.That(est.Sets[3].Frames, Is.EqualTo(1212).Within(20));
+            Assert.That(est.Rounds, Is.EqualTo(606).Within(10));
+            Assert.That(est.Sets[0].Blocks, Has.Count.EqualTo(1));        // back-to-back frames merge into one bar
+            Assert.That(est.Finish, Is.GreaterThanOrEqualTo(est.Until));
+            Assert.That(est.Notes, Is.Empty);
+        }
+
+        [Test]
+        public void Repeat_first_runs_the_rounds_then_the_fixed_sets_after_until() {
+            var est = DarksEstimator.Estimate(Calibration(DarkPlanner.RepeatFirst), Site, new EstimateSettings(), Zone);
+            Assert.That(est.Sets[0].Blocks[0].Start, Is.GreaterThanOrEqualTo(est.Until));
+            Assert.That(est.Sets[0].Frames, Is.EqualTo(5));
+        }
+
+        [Test]
+        public void Rounds_are_skipped_when_until_has_passed() {
+            var est = DarksEstimator.Estimate(Calibration(until: "17:00"), Site, new EstimateSettings(), Zone);
+            Assert.That(est.Sets[2].Frames + est.Sets[3].Frames, Is.Zero);
+            Assert.That(est.Rounds, Is.Zero);
+            Assert.That(est.Notes.Single(), Does.Contain("skipped"));
+            Assert.That(DarksEstimator.Caption(est), Does.Contain("10 frames"));
+        }
+    }
+
+    public class NextNightSummaryTests {
+        private static readonly Site Site = new(45.5, -73.6);
+        private static readonly TimeZoneInfo Zone = TimeZoneInfo.FindSystemTimeZoneById("America/Toronto");
+
+        [Test]
+        public void Brief_plan_lists_each_target_and_flags_skipped_ones() {
+            var plan = new NightPlan {
+                Night = "2026-12-01", Client = "Jane Doe",
+                Targets = {
+                    new PlanTarget { Name = "M 31 for Jane Doe", Ra = "00:42:44", Dec = "+41:16:09",
+                                     Exposures = { new PlanExposure { Filter = "L", Exposure = 300, Count = 12 } } },
+                    new PlanTarget { Name = "Low one", Ra = "18:00:00", Dec = "-60:00:00",
+                                     Exposures = { new PlanExposure { Filter = "L", Exposure = 300, Count = 12 } } },
+                },
+            };
+            var est = NightEstimator.Estimate(plan, Site, new EstimateSettings(), Zone);
+            var md = NextNightSummary.Plan(plan, est);
+            Assert.That(md, Does.StartWith("**Next night 2026-12-01** · SkyShare plan for Jane Doe"));
+            Assert.That(md, Does.Contain("1/2 target(s)"));
+            Assert.That(md, Does.Contain("1. M 31 for Jane Doe "));
+            Assert.That(md, Does.Contain("2. Low one: WARNING: skipped"));
+        }
+
+        [Test]
+        public void Brief_scheduler_fallback_says_so_and_warns_when_nothing_runs() {
+            var w = NightEstimator.Twilight(new DateOnly(2026, 12, 1), Site, Zone);
+            var empty = NextNightSummary.Scheduler(new TsPreview(w.Sunset, "Rig", Array.Empty<TsFrame>(), Array.Empty<TsTarget>()), w);
+            Assert.That(empty, Does.Contain("no SkyShare plan yet, Target Scheduler fallback"));
+            Assert.That(empty, Does.Contain("WARNING: no active Target Scheduler projects"));
+
+            var start = w.Dusk;
+            var frames = Enumerable.Range(0, 10).Select(i => new TsFrame("1/1", "Ha", 300, start.AddSeconds(i * 300), start.AddSeconds((i + 1) * 300))).ToList();
+            var targets = new[] { new TsTarget("1/1", "NGC 7000", "Cygnus", 20.98, 44.33, 25, 20, 30) };
+            var md = NextNightSummary.Scheduler(new TsPreview(w.Sunset, "Rig", frames, targets), w);
+            Assert.That(md, Does.Contain("1 target(s), 50 min of exposures"));
+            Assert.That(md, Does.Contain("1. NGC 7000 (Cygnus)"));
+        }
+    }
+
     public class SchedulerSummaryTests {
         private static readonly Site Site = new(45.5, -73.6);
         private static readonly TimeZoneInfo Zone = TimeZoneInfo.FindSystemTimeZoneById("America/Toronto");
