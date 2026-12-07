@@ -476,7 +476,7 @@ flowchart TD
 * Check without changing anything: `python -m skystack.session_watch --dry-run`.
 
 **Folder names must line up.** SkyStack looks for `LIGHT/<target>/<night>/`, so NINA's image file pattern has to produce that:
-* `$$TARGETNAME$$` gives the target folder. The plugin sets it to the plan's target name, and the bot names each target `<target> <client>` (`M 31 Jane Doe`), or just the target when it has no client, so folders sort by target and client.
+* `$$TARGETNAME$$` gives the target folder. The plugin sets it to the plan's target name, and the bot names each target `<target> for <client>` (`M 31 for Jane Doe`), or just the target when it has no client, so the folder name shows whose target it is.
 * `$$DATEMINUS12$$` gives the session folder. It's the date the night started, the same as the plan's `night`.
 * For example: `$$IMAGETYPE$$\$$TARGETNAME$$\$$DATEMINUS12$$\$$IMAGETYPE$$\$$FILTER$$\…`. Keep the rest of your current pattern.
 

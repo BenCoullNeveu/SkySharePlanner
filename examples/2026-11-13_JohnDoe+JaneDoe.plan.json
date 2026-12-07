@@ -6,7 +6,7 @@
   "created_utc": "2026-11-12T21:00:00Z",
   "targets": [
     {
-      "name": "M 31 John Doe",
+      "name": "M 31 for John Doe",
       "client": "John Doe",
       "ra": "00:42:44.3",
       "dec": "+41:16:09",
@@ -17,7 +17,7 @@
       ]
     },
     {
-      "name": "M 33 Jane Doe",
+      "name": "M 33 for Jane Doe",
       "client": "Jane Doe",
       "ra": "01:33:50.9",
       "dec": "+30:39:36",
