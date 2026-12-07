@@ -18,15 +18,26 @@ namespace SkyShare.Planner.Core {
         string Legend, bool Warn = false,
         double? ProgressBefore = null, double? ProgressAfter = null);
 
+    /// <summary>
+    /// The plan's fill on the altitude chart: a flat bar after the targets (it has no altitude
+    /// curve). Thin from Start to FramesStart (parking / closing the panel), thick from
+    /// FramesStart to End. Skipped = legend line only.
+    /// </summary>
+    public sealed record ChartFill(string Name, DateTime Start, DateTime? FramesStart, DateTime End,
+                                   string Legend, bool Skipped);
+
     /// <summary>Everything the night chart draws. MinAltitude null = no limit line.</summary>
     public sealed record ChartModel(
         string Title, string Subtitle, NightWindow Window, double? MinAltitude,
-        IReadOnlyList<ChartSeries> Series, DateTime? Finish);
+        IReadOnlyList<ChartSeries> Series, DateTime? Finish, ChartFill? Fill = null) {
+        /// <summary>An extra labelled vertical line, e.g. where a Target Scheduler fill takes over.</summary>
+        public (DateTime Time, string Label)? Marker { get; init; }
+    }
 
     public static class ChartModels {
 
         /// <summary>The SkyShare plan preview: one series per plan target, in plan order.</summary>
-        public static ChartModel FromEstimate(NightPlan plan, NightEstimate est, double minAltitude) {
+        public static ChartModel FromEstimate(NightPlan plan, NightEstimate est, double minAltitude, FillEstimate? fill = null) {
             var series = new List<ChartSeries>();
             for (int i = 0; i < plan.Targets.Count; i++) {
                 var t = plan.Targets[i];
@@ -39,8 +50,11 @@ namespace SkyShare.Planner.Core {
             }
             var title = $"Night plan {est.Night:yyyy-MM-dd}" + (string.IsNullOrWhiteSpace(plan.Client) ? "" : $" — {plan.Client}");
             var window = new NightWindow(est.Night, est.Sunset, est.Dusk, est.Dawn, est.Sunrise, est.DarknessLabel);
-            return new ChartModel(title, "clear-sky estimate · solid = imaging · dotted = not scheduled",
-                                  window, minAltitude, series, est.Finish);
+            var chartFill = fill is null ? null
+                : new ChartFill($"Fill: {fill.Name}", fill.Start, fill.FramesStart, fill.End, FillEstimator.Describe(fill), fill.Skipped);
+            return new ChartModel(title, "clear-sky estimate · solid = imaging · dotted = not scheduled" +
+                                         (chartFill is { Skipped: false } ? " · flat bar = fill" : ""),
+                                  window, minAltitude, series, est.Finish, chartFill);
         }
     }
 }

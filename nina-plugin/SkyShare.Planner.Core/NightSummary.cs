@@ -16,7 +16,7 @@ namespace SkyShare.Planner.Core {
         }
 
         /// <summary>Discord-flavoured markdown for the whole night (under Discord's 2000-character limit).</summary>
-        public static string Markdown(NightPlan plan, NightEstimate est, EstimateSettings s) {
+        public static string Markdown(NightPlan plan, NightEstimate est, EstimateSettings s, FillEstimate? fill = null) {
             var lines = new List<string> {
                 $"**Night plan {est.Night:yyyy-MM-dd}**" + (string.IsNullOrWhiteSpace(plan.Client) ? "" : $" — {plan.Client}") + " · clear-sky estimate",
                 $"Dark ({est.DarknessLabel}) {est.Dusk:HH:mm} → {est.Dawn:HH:mm} · imaging from {est.ImagingStart:HH:mm}",
@@ -35,6 +35,9 @@ namespace SkyShare.Planner.Core {
                           (fin < est.Dawn ? $" · {Hours((est.Dawn - fin).TotalSeconds)} left before dawn" : ""));
             else
                 lines.Add("WARNING: Nothing would be imaged tonight with this plan.");
+            if (fill != null)
+                lines.Add(fill.Skipped ? $"Fill ({fill.Name}): WARNING: skipped, {fill.SkippedReason}"
+                                       : $"Fill: **{fill.Name}** {FillEstimator.Describe(fill)}");
             lines.AddRange(est.Notes.Select(n => $"Note: {n}"));
             lines.Add($"-# Overheads: slew/center {s.SlewCenterSeconds / 60:0.#} min, autofocus {s.AutofocusSeconds / 60:0.#} min" +
                       (s.AutofocusSeconds > 0 && s.AutofocusEveryMinutes > 0 ? $" (+ every {s.AutofocusEveryMinutes:0} min)" : "") +

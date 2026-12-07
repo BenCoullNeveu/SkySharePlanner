@@ -41,7 +41,7 @@ namespace SkyShare.Planner.Runtime {
 
                 return path is null
                     ? await SchedulerFallback(profile, night, site)
-                    : await FromPlan(path, night, site, o);
+                    : await FromPlan(path, night, site, o, profile);
             } catch (Exception e) {
                 var inner = e is System.Reflection.TargetInvocationException { InnerException: { } ie } ? ie : e;
                 NINA.Core.Utility.Logger.Error($"[SkyShare] next-night preview failed: {inner}");
@@ -50,7 +50,7 @@ namespace SkyShare.Planner.Runtime {
             }
         }
 
-        private static async Task<string> FromPlan(string path, DateOnly night, Site site, SkyShareOptions o) {
+        private static async Task<string> FromPlan(string path, DateOnly night, Site site, SkyShareOptions o, IProfileService profile) {
             NightPlan plan;
             try {
                 plan = PlanParser.ParseFile(path);
@@ -69,11 +69,16 @@ namespace SkyShare.Planner.Runtime {
                 png = await Chart(() => NightChart.RenderDarksPng(plan, est, site));
             } else {
                 var est = await Task.Run(() => NightEstimator.Estimate(plan, site, o.EstimateSettings));
-                markdown = NextNightSummary.Plan(plan, est);
+                var fillEst = FillEstimator.Estimate(plan, est, site, o.EstimateSettings);
+                var ts = fillEst is null ? null : await FillPreview.WithScheduler(fillEst, profile);
+                markdown = NextNightSummary.Plan(plan, est, ts?.Fill);
                 var imaged = est.Targets.Count(t => !t.Skipped);
                 summary = $"next night {night:yyyy-MM-dd}: SkyShare plan, {imaged}/{est.Targets.Count} target(s), " +
                           $"{NightSummary.Hours(est.Targets.Sum(t => t.IntegrationSeconds))} of exposures";
-                png = await Chart(() => NightChart.RenderPng(plan, est, site, o.MinAltitude));
+                png = await Chart(() => NightChart.RenderPng(plan, est, site, o.MinAltitude, fill: ts?.Fill));
+                Post(summary, markdown, png, file, new { night = night.ToString("yyyy-MM-dd"), source = "plan", plan = Path.GetFileName(path) });
+                if (ts != null) await FillPreview.Publish(plan, est, ts, site, imageBase: null, "next_night_fill_preview");
+                return summary;
             }
             Post(summary, markdown, png, file, new { night = night.ToString("yyyy-MM-dd"), source = "plan", plan = Path.GetFileName(path) });
             return summary;

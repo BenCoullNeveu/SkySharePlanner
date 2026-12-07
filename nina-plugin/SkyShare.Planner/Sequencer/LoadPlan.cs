@@ -116,7 +116,8 @@ namespace SkyShare.Planner.Sequencer {
                                       string.Join(", ", renames.Select(r => $"{r.From} → {r.To}")));
             LoadedSummary = $"{Path.GetFileName(path)} - {plan.Targets.Count} target(s)" +
                             (plan.Targets.Count > 0 ? ": " + string.Join(", ", plan.Targets.Select(t => t.Name)) : "") +
-                            (plan.Darks.Sets.Count > 0 ? "; " + DarkPlanner.Describe(plan.Darks) : "");
+                            (plan.Darks.Sets.Count > 0 ? "; " + DarkPlanner.Describe(plan.Darks) : "") +
+                            (plan.Fill.Mode != FillPlanner.None ? "; " + FillPlanner.Describe(plan.Fill) : "");
 
             // Fill in SkyShare Targets and a flats preview now, so tonight's blocks are
             // visible from the start. The flats preview assumes every target runs; the
@@ -148,6 +149,16 @@ namespace SkyShare.Planner.Sequencer {
             if (darkContainers.Count > 1 && !PlanStore.DarksInSession)
                 StatusReporter.Warn("darks_twice", $"{darkContainers.Count} 'SkyShare Darks' containers in this sequence; each will take the plan's darks.");
 
+            var fillContainers = root is null
+                ? new List<SkyShareFill>()
+                : SequenceTree.Descendants<SkyShareFill>(root).ToList();
+            foreach (var fill in fillContainers) await fill.EnsureBuilt(); // reports + rethrows on failure
+            if (fillContainers.Count == 0 && plan.Fill.Mode != FillPlanner.None)
+                StatusReporter.Warn("fill_missing", $"the plan asks for a {plan.Fill.Mode.Replace('_', ' ')} fill but no 'SkyShare Fill' " +
+                                                    "container is in this sequence; put one in When Safe after SkyShare Targets.");
+            if (fillContainers.Count > 1)
+                StatusReporter.Warn("fill_twice", $"{fillContainers.Count} 'SkyShare Fill' containers in this sequence; use one.");
+
             if (root != null)
                 foreach (var flats in SequenceTree.Descendants<SkyShareFlats>(root)) {
                     // Only a preview: a failure here must not stop the night.
@@ -155,7 +166,8 @@ namespace SkyShare.Planner.Sequencer {
                     catch (Exception e) { StatusReporter.Warn("flats_preview_failed", $"could not preview flats: {e.Message}"); }
                 }
             StatusReporter.Report("plan_loaded", LoadedSummary, new {
-                night = plan.Night, client = plan.Client,
+                night = plan.Night, client = plan.Client, clients = FillPlanner.Clients(plan),
+                fill = plan.Fill.Mode,
                 targets = plan.Targets.Select(t => t.Name),
                 darks = plan.Darks.Sets.Count,
                 warnings = issues.Where(i => i.Severity == Severity.Warning).Select(i => i.Message),

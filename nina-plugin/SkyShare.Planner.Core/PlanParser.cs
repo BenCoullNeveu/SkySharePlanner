@@ -105,7 +105,12 @@ namespace SkyShare.Planner.Core {
                 }
             }
 
+            for (int i = 0; i < plan.Targets.Count; i++)
+                if (plan.Targets[i].Client is { Length: > 64 })
+                    Err($"target {i + 1} ({plan.Targets[i].Name}): client must be at most 64 characters");
+
             ValidateDarks(plan.Darks, Err);
+            ValidateFill(plan, Err, Warn);
 
             // Order sanity: a target's start should not be before the previous target's end.
             // (Times wrap at midnight, so only warn - the sequence still runs.)
@@ -121,6 +126,37 @@ namespace SkyShare.Planner.Core {
                 Warn($"{rotations} different rotations but no rotator connected - only flats matching the final orientation can be taken");
 
             return issues;
+        }
+
+        private static void ValidateFill(NightPlan plan, Action<string> err, Action<string> warn) {
+            var f = plan.Fill;
+            if (!FillPlanner.Modes.Contains(f.Mode)) {
+                err($"fill.mode '{f.Mode}' must be {string.Join(", ", FillPlanner.Modes)}");
+                return;
+            }
+            if (f.Mode == FillPlanner.None) return;
+            if (plan.Targets.Count == 0)
+                err("fill needs at least one target (a night with no targets is a calibration night: use darks)");
+            if (!DarkPlanner.IsValidUntil(f.Until))
+                err($"fill.until '{f.Until}' must be {string.Join(", ", DarkPlanner.UntilEvents)} or HH:MM");
+
+            if (f.Mode == FillPlanner.TargetScheduler) {
+                if (f.Sets.Count > 0) warn("fill.sets are ignored when the fill is target_scheduler");
+            } else {
+                if (f.Sets.Count == 0) err($"fill.sets is empty: say which {f.Mode} frames to take");
+                for (int i = 0; i < f.Sets.Count; i++) {
+                    var s = f.Sets[i];
+                    var tag = $"fill set {i + 1}";
+                    if (f.Mode == FillPlanner.Darks && s.Exposure is <= 0 or > 3600) err($"{tag}: exposure must be 0-3600 s");
+                    if (s.Count is < 1 or > 2000) err($"{tag}: count must be 1-2000");
+                    if (s.Gain < -1 || s.Offset < -1) err($"{tag}: gain/offset must be >= -1");
+                    if (s.Binning is < 1 or > 4) err($"{tag}: binning must be 1-4");
+                }
+            }
+
+            var last = plan.Targets.LastOrDefault();
+            if (last is { Cycle: true, End: null, MaxFrames: null, MaxHours: null })
+                warn($"the last target ({last.Name}) cycles with no end, max_frames or max_hours, so the fill only starts if it sets before dawn");
         }
 
         private static void ValidateDarks(DarkSettings d, Action<string> err) {

@@ -19,6 +19,8 @@ namespace SkyShare.Planner.Core {
         [JsonPropertyName("kind")] public string Kind { get; init; } = "skyshare_session";
         [JsonPropertyName("night")] public string Night { get; init; } = "";
         [JsonPropertyName("client")] public string? Client { get; init; }
+        /// <summary>Every client with a target tonight, in target order (targets[].client says which is whose).</summary>
+        [JsonPropertyName("clients")] public List<string> Clients { get; init; } = new();
         [JsonPropertyName("plan_file")] public string PlanFile { get; init; } = "";
         [JsonPropertyName("completed_utc")] public string CompletedUtc { get; init; } = "";
         /// <summary>complete | partial | nothing_captured</summary>
@@ -26,6 +28,8 @@ namespace SkyShare.Planner.Core {
         [JsonPropertyName("targets")] public List<ManifestTarget> Targets { get; init; } = new();
         [JsonPropertyName("flats")] public ManifestFlats Flats { get; init; } = new();
         [JsonPropertyName("darks")] public ManifestDarks Darks { get; init; } = new();
+        /// <summary>The time after the targets (plan "fill"). Never part of a client's reservation.</summary>
+        [JsonPropertyName("fill")] public ManifestFill Fill { get; init; } = new();
         /// <summary>What the compute server must do, in order. Empty = nothing to process.</summary>
         [JsonPropertyName("actions")] public List<ManifestAction> Actions { get; init; } = new();
 
@@ -41,6 +45,8 @@ namespace SkyShare.Planner.Core {
 
     public sealed class ManifestTarget {
         [JsonPropertyName("name")] public string Name { get; init; } = "";
+        /// <summary>Whose target this is; null = no client.</summary>
+        [JsonPropertyName("client")] public string? Client { get; init; }
         /// <summary>Session folder under SkyStack LIGHT/&lt;name&gt;/ (= night; NINA pattern $$DATEMINUS12$$).</summary>
         [JsonPropertyName("session")] public string Session { get; init; } = "";
         [JsonPropertyName("ran")] public bool Ran { get; init; }
@@ -81,6 +87,16 @@ namespace SkyShare.Planner.Core {
         [JsonPropertyName("frames")] public int Frames { get; init; }
     }
 
+    public sealed class ManifestFill {
+        /// <summary>none | darks | bias | target_scheduler (from the plan)</summary>
+        [JsonPropertyName("mode")] public string Mode { get; init; } = FillPlanner.None;
+        /// <summary>The SkyShare Fill container started it (false: the targets ran until dawn, or no container).</summary>
+        [JsonPropertyName("ran")] public bool Ran { get; init; }
+        /// <summary>darks / bias sets: frames per set, in plan order. Empty for target_scheduler (TS keeps its own counts).</summary>
+        [JsonPropertyName("sets")] public List<ManifestDarkSet> Sets { get; init; } = new();
+        [JsonPropertyName("frames_total")] public int FramesTotal { get; init; }
+    }
+
     /// <summary>
     /// One instruction for the compute server. v1 has a single type:
     ///   "skystack_run" = python run_routine.py run -t &lt;target&gt; -s &lt;session&gt; [options]
@@ -102,6 +118,9 @@ namespace SkyShare.Planner.Core {
     /// <summary>Dark set as executed tonight, in plan order.</summary>
     public sealed record DarkSetResult(DarkSet Set, int FramesTaken);
 
+    /// <summary>The fill as executed tonight: whether it started, and frames per darks/bias set.</summary>
+    public sealed record FillResult(bool Ran, IReadOnlyList<DarkSetResult> Sets);
+
     public static class SessionManifestBuilder {
 
         /// <param name="lightsByTarget">plan target index → filter → frames completed (only targets that were built)</param>
@@ -112,8 +131,10 @@ namespace SkyShare.Planner.Core {
             IReadOnlyList<FlatSetResult> flats,
             IReadOnlyList<string> flatsSkipped,
             DateTime completedUtc,
-            IReadOnlyList<DarkSetResult>? darks = null) {
+            IReadOnlyList<DarkSetResult>? darks = null,
+            FillResult? fill = null) {
             darks ??= Array.Empty<DarkSetResult>();
+            fill ??= new FillResult(false, Array.Empty<DarkSetResult>());
 
             var targets = new List<ManifestTarget>();
             for (int i = 0; i < plan.Targets.Count; i++) {
@@ -126,6 +147,7 @@ namespace SkyShare.Planner.Core {
                     : new Dictionary<string, int>();
                 targets.Add(new ManifestTarget {
                     Name = t.Name,
+                    Client = plan.ClientOf(t),
                     Session = plan.Night,
                     Ran = lights.Values.Sum() > 0,
                     Lights = lights,
@@ -135,6 +157,7 @@ namespace SkyShare.Planner.Core {
                 });
             }
 
+            // Fill frames are extra time, not part of the reservation: they don't change the outcome.
             int darkFrames = darks.Sum(d => d.FramesTaken);
             int captured = targets.Sum(t => t.LightsTotal) + darkFrames;
             // Repeating dark sets have no planned total, so they never make a night partial.
@@ -156,6 +179,7 @@ namespace SkyShare.Planner.Core {
             return new SessionManifest {
                 Night = plan.Night,
                 Client = plan.Client,
+                Clients = FillPlanner.Clients(plan).ToList(),
                 PlanFile = planFileName,
                 CompletedUtc = completedUtc.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
                 Outcome = outcome,
@@ -175,6 +199,15 @@ namespace SkyShare.Planner.Core {
                         Planned = d.Set.Repeat ? null : d.Set.Count, Frames = d.FramesTaken,
                     }).ToList(),
                     FramesTotal = darkFrames,
+                },
+                Fill = new ManifestFill {
+                    Mode = plan.Fill.Mode,
+                    Ran = fill.Ran,
+                    Sets = fill.Sets.Select(d => new ManifestDarkSet {
+                        Exposure = d.Set.Exposure, Gain = d.Set.Gain, Offset = d.Set.Offset,
+                        Binning = d.Set.Binning, Repeat = true, Planned = null, Frames = d.FramesTaken,
+                    }).ToList(),
+                    FramesTotal = fill.Sets.Sum(d => d.FramesTaken),
                 },
                 Actions = actions,
             };

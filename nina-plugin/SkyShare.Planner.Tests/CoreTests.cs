@@ -892,4 +892,195 @@ namespace SkyShare.Planner.Tests {
                 Assert.That(Framing.SensorCorners(Fov, a, cut, 400).All(p => p.X >= 0 && p.X <= 400 && p.Y >= 0 && p.Y <= 400), Is.True);
         }
     }
+
+    public class ClientsAndFillTests {
+        private static NightPlan Example() =>
+            PlanParser.ParseFile(Path.Combine(TestContext.CurrentContext.TestDirectory, "examples", "2026-11-13_JohnDoe+JaneDoe.plan.json"));
+
+        private static NightPlan OneTarget(string fillMode = FillPlanner.None) => new() {
+            SchemaVersion = 1, Night = "2026-11-07", Client = "Jane",
+            Targets = { new PlanTarget { Name = "M 31 Jane", Ra = "00:42:44", Dec = "+41:16:09",
+                                         Exposures = { new PlanExposure { Filter = "L", Exposure = 60, Count = 10 } } } },
+            Fill = { Mode = fillMode },
+        };
+
+        private static IEnumerable<PlanIssue> Errors(NightPlan p) => PlanValidator.Validate(p).Where(i => i.Severity == Severity.Error);
+
+        [Test]
+        public void Target_client_falls_back_to_plan_client_and_empty_means_none() {
+            var plan = Example();
+            Assert.That(plan.Targets.Select(plan.ClientOf), Is.EqualTo(new string?[] { "John Doe", "Jane Doe", null }));
+            Assert.That(FillPlanner.Clients(plan), Is.EqualTo(new[] { "John Doe", "Jane Doe" }));
+
+            var old = OneTarget(); // plans written before per-target clients
+            Assert.That(old.ClientOf(old.Targets[0]), Is.EqualTo("Jane"));
+        }
+
+        [Test]
+        public void Manifest_carries_each_targets_client_and_the_fill() {
+            var plan = Example();
+            var lights = new Dictionary<int, IReadOnlyDictionary<string, int>> {
+                [0] = new Dictionary<string, int> { ["Filter 0"] = 6 },
+                [2] = new Dictionary<string, int> { ["B"] = 4 },
+            };
+            var fillSet = FillPlanner.AsDarks(plan.Fill).Sets[0];
+            var m = SessionManifestBuilder.Build(plan, "x.plan.json", lights, Array.Empty<FlatSetResult>(), Array.Empty<string>(),
+                DateTime.UtcNow, fill: new FillResult(true, new[] { new DarkSetResult(fillSet, 12) }));
+            Assert.That(m.Targets.Select(t => t.Client), Is.EqualTo(new string?[] { "John Doe", "Jane Doe", null }));
+            Assert.That(m.Clients, Is.EqualTo(new[] { "John Doe", "Jane Doe" }));
+            Assert.That(m.Fill.Mode, Is.EqualTo("darks"));
+            Assert.That(m.Fill.Ran, Is.True);
+            Assert.That(m.Fill.FramesTotal, Is.EqualTo(12));
+            Assert.That(m.Outcome, Is.EqualTo("partial"), "fill frames don't change the reservation's outcome");
+            Assert.That(m.ToJson(), Does.Contain("\"clients\"").And.Contain("\"fill\""));
+        }
+
+        [Test]
+        public void Fill_darks_and_bias_become_rounds_until_dawn() {
+            var f = new FillSettings { Mode = FillPlanner.Bias, Until = "05:30",
+                Sets = { new DarkSet { Exposure = 12, Count = 20, Gain = 0 }, new DarkSet { Count = 10, Gain = 100, Binning = 2 } } };
+            var d = FillPlanner.AsDarks(f);
+            Assert.That(d.Sets.All(s => s.Repeat && s.Exposure == 0), Is.True, "bias: camera's shortest exposure, in rounds");
+            Assert.That(d.Until, Is.EqualTo("05:30"));
+            Assert.That(DarkPlanner.Phases(d).Single().Kind, Is.EqualTo(DarkPhaseKind.Repeat));
+            Assert.That(FillPlanner.ImageType(f), Is.EqualTo("BIAS"));
+            Assert.That(FillPlanner.Describe(f), Is.EqualTo("fill: rounds of bias (g0 ×20, g100 bin2 ×10) until 05:30"));
+
+            f.Mode = FillPlanner.Darks;
+            Assert.That(FillPlanner.AsDarks(f).Sets[0].Exposure, Is.EqualTo(12));
+            Assert.That(FillPlanner.ImageType(f), Is.EqualTo("DARK"));
+            Assert.That(FillPlanner.Describe(f), Does.StartWith("fill: rounds of darks (12s g0 ×20"));
+        }
+
+        [Test]
+        public void Fill_is_validated() {
+            Assert.That(Errors(OneTarget()), Is.Empty);
+            Assert.That(Errors(OneTarget("tea_break")).Any(i => i.Message.Contains("fill.mode")));
+
+            var noSets = OneTarget(FillPlanner.Darks);
+            Assert.That(Errors(noSets).Any(i => i.Message.Contains("fill.sets is empty")));
+            noSets.Fill.Sets.Add(new DarkSet { Exposure = 0, Count = 5 });
+            Assert.That(Errors(noSets).Any(i => i.Message.Contains("fill set 1: exposure")), "darks need an exposure");
+
+            var bias = OneTarget(FillPlanner.Bias);
+            bias.Fill.Sets.Add(new DarkSet { Count = 5 });
+            Assert.That(Errors(bias), Is.Empty, "bias ignores exposure");
+            bias.Fill.Until = "dusk";
+            Assert.That(Errors(bias).Any(i => i.Message.Contains("fill.until")));
+
+            var ts = OneTarget(FillPlanner.TargetScheduler);
+            Assert.That(Errors(ts), Is.Empty);
+            ts.Fill.Sets.Add(new DarkSet { Exposure = 10, Count = 1 });
+            Assert.That(PlanValidator.Validate(ts).Any(i => i.Severity == Severity.Warning && i.Message.Contains("ignored")));
+
+            var calibration = OneTarget(FillPlanner.TargetScheduler);
+            calibration.Targets.Clear();
+            calibration.Darks.Sets.Add(new DarkSet { Exposure = 10, Count = 1 });
+            Assert.That(Errors(calibration).Any(i => i.Message.Contains("fill needs at least one target")));
+        }
+
+        [Test]
+        public void Endless_last_target_warns_that_the_fill_may_never_start() {
+            var p = OneTarget(FillPlanner.TargetScheduler);
+            p.Targets[0].Cycle = true;
+            Assert.That(PlanValidator.Validate(p).Any(i => i.Severity == Severity.Warning && i.Message.Contains("fill only starts")));
+        }
+
+        [Test]
+        public void Long_target_client_is_an_error() {
+            var p = OneTarget();
+            p.Targets[0].Client = new string('x', 65);
+            Assert.That(Errors(p).Any(i => i.Message.Contains("client must be at most 64")));
+        }
+    }
+
+    public class FillEstimatorTests {
+        private static readonly Site Site = new(45.5, -73.6);
+        private static readonly TimeZoneInfo Zone = TimeZoneInfo.FindSystemTimeZoneById("America/Toronto");
+        private static readonly EstimateSettings Fast = new(AutofocusEveryMinutes: 0);
+
+        private static NightPlan Plan(string mode, string? end = "22:00", params DarkSet[] sets) {
+            var p = new NightPlan {
+                SchemaVersion = 1, Night = "2026-11-19",
+                Targets = { new PlanTarget { Name = "M 31", Ra = "00:42:44", Dec = "+41:16:09", Cycle = true, End = end,
+                                             Exposures = { new PlanExposure { Filter = "L", Exposure = 120, Count = 5 } } } },
+                Fill = { Mode = mode },
+            };
+            p.Fill.Sets.AddRange(sets);
+            return p;
+        }
+
+        private static (NightEstimate Est, FillEstimate? Fill) Run(NightPlan p) {
+            var est = NightEstimator.Estimate(p, Site, Fast, Zone);
+            return (est, FillEstimator.Estimate(p, est, Site, Fast, Zone));
+        }
+
+        [Test]
+        public void No_fill_gives_no_estimate() => Assert.That(Run(Plan(FillPlanner.None)).Fill, Is.Null);
+
+        [Test]
+        public void Darks_fill_starts_after_the_targets_and_the_park_time_and_runs_until_dawn() {
+            var (est, fill) = Run(Plan(FillPlanner.Darks, "22:00", new DarkSet { Exposure = 300, Count = 2, Gain = 100 }));
+            Assert.That(fill!.Skipped, Is.False);
+            Assert.That(fill.Start, Is.EqualTo(est.Finish));
+            Assert.That(fill.FramesStart, Is.EqualTo(fill.Start.AddSeconds(Fast.ParkCoverSeconds)));
+            var d = fill.Darks!;
+            Assert.That(d.Start, Is.EqualTo(fill.FramesStart));
+            Assert.That(d.Until, Is.EqualTo(est.Dawn).Within(TimeSpan.FromMinutes(2)));
+            Assert.That(fill.End, Is.GreaterThanOrEqualTo(d.Until).And.LessThan(d.Until.AddSeconds(305)));
+            // ~7.5 h at 305 s per frame
+            Assert.That(d.FrameCount, Is.InRange(70, 100));
+            Assert.That(d.Rounds * 2, Is.LessThanOrEqualTo(d.FrameCount));
+            Assert.That(FillEstimator.Describe(fill), Does.Contain("dark frame(s)"));
+        }
+
+        [Test]
+        public void Bias_fill_is_labelled_as_bias() {
+            var (_, fill) = Run(Plan(FillPlanner.Bias, "04:00", new DarkSet { Count = 20, Gain = 0 }));
+            Assert.That(fill!.Darks!.Sets[0].Label(), Does.StartWith("bias x20 per round"));
+            Assert.That(fill.Darks.FrameCount, Is.GreaterThan(100)); // 5 s each for ~1.5 h
+            Assert.That(FillEstimator.Caption(fill), Does.Contain("bias"));
+        }
+
+        [Test]
+        public void Target_scheduler_fill_starts_exactly_when_the_targets_hand_over() {
+            var (est, fill) = Run(Plan(FillPlanner.TargetScheduler, "01:30"));
+            Assert.That(fill!.Start, Is.EqualTo(est.Handover));
+            Assert.That(fill.Start, Is.EqualTo(est.Finish));
+            Assert.That(fill.Start.TimeOfDay, Is.InRange(TimeSpan.Parse("01:30"), TimeSpan.Parse("01:36")));
+            Assert.That(fill.End, Is.EqualTo(est.Dawn));
+        }
+
+        [Test]
+        public void Handover_includes_waiting_for_a_later_target_that_is_then_skipped() {
+            var p = Plan(FillPlanner.TargetScheduler, "20:00");
+            // a target that only starts at 23:00 and is below the horizon then: skipped, but the sequence waited for it
+            p.Targets.Add(new PlanTarget { Name = "Low", Ra = "12:00:00", Dec = "-60:00:00", Start = "23:00",
+                                           Exposures = { new PlanExposure { Filter = "L", Exposure = 60, Count = 1 } } });
+            var (est, fill) = Run(p);
+            Assert.That(est.Targets[1].Skipped, Is.True);
+            Assert.That(fill!.Start.TimeOfDay, Is.EqualTo(TimeSpan.Parse("23:00")));
+        }
+
+        [Test]
+        public void Fill_is_skipped_when_the_last_target_runs_to_dawn() {
+            static NightPlan Circumpolar(NightPlan p) { p.Targets[0].Dec = "+80:00:00"; return p; } // never below 20°
+            var (_, fill) = Run(Circumpolar(Plan(FillPlanner.Darks, end: null, new DarkSet { Exposure = 60, Count = 1 })));
+            Assert.That(fill!.Skipped, Is.True);
+            Assert.That(fill.SkippedReason, Does.Contain("has passed"));
+            var (_, ts) = Run(Circumpolar(Plan(FillPlanner.TargetScheduler, end: null)));
+            Assert.That(ts!.Skipped, Is.True);
+        }
+
+        [Test]
+        public void Chart_model_carries_the_fill_bar() {
+            var p = Plan(FillPlanner.Darks, "22:00", new DarkSet { Exposure = 300, Count = 2 });
+            var (est, fill) = Run(p);
+            var m = ChartModels.FromEstimate(p, est, 20, fill);
+            Assert.That(m.Fill!.Name, Is.EqualTo("Fill: darks"));
+            Assert.That(m.Fill.Start, Is.EqualTo(fill!.Start));
+            Assert.That(m.Subtitle, Does.Contain("flat bar = fill"));
+            Assert.That(NightSummary.Markdown(p, est, Fast, fill), Does.Contain("Fill: **darks**"));
+        }
+    }
 }

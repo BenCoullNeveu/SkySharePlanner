@@ -8,6 +8,10 @@ namespace SkyShare.Planner.Core {
     public sealed class NightPlan {
         [JsonPropertyName("schema_version")] public int SchemaVersion { get; set; }
         [JsonPropertyName("night")] public string Night { get; set; } = "";
+        /// <summary>
+        /// The night's client label. With several clients it lists them all ("John Doe & Jane Doe");
+        /// each target then names its own client in targets[].client.
+        /// </summary>
         [JsonPropertyName("client")] public string? Client { get; set; }
         /// <summary>Camera set point (°C) for the night, used by SkyShare: Set Temperature. null = the instruction's own value (default 0 °C).</summary>
         [JsonPropertyName("camera_temperature")] public double? CameraTemperature { get; set; }
@@ -18,6 +22,14 @@ namespace SkyShare.Planner.Core {
         /// <summary>Dark frames to capture (SkyShare Darks container). Empty sets = no darks.</summary>
         [JsonPropertyName("darks")] public DarkSettings Darks { get; set; } = new();
         [JsonPropertyName("processing")] public ProcessingSettings Processing { get; set; } = new();
+        /// <summary>What to do with the time left after the last target (SkyShare Fill container).</summary>
+        [JsonPropertyName("fill")] public FillSettings Fill { get; set; } = new();
+
+        /// <summary>The client a target belongs to: its own `client`, else the plan's. "" = no client (null).</summary>
+        public string? ClientOf(PlanTarget t) {
+            var c = t.Client ?? Client;
+            return string.IsNullOrWhiteSpace(c) ? null : c.Trim();
+        }
     }
 
     public sealed class PlanTarget {
@@ -27,6 +39,8 @@ namespace SkyShare.Planner.Core {
         [JsonPropertyName("rotation")] public double Rotation { get; set; }
         [JsonPropertyName("start")] public string? Start { get; set; }
         [JsonPropertyName("end")] public string? End { get; set; }
+        /// <summary>Whose target this is. null/missing = the plan's client; "" = no client.</summary>
+        [JsonPropertyName("client")] public string? Client { get; set; }
 
         /// <summary>
         /// false (default): shoot each filter's full count in turn.
@@ -93,5 +107,19 @@ namespace SkyShare.Planner.Core {
     public sealed class FlatSettings {
         [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
         [JsonPropertyName("count")] public int Count { get; set; } = 30;
+    }
+
+    /// <summary>
+    /// Extra time after the last target, until `until`: nothing, dark or bias frames
+    /// (scope parked and covered), or a Target Scheduler session (never for a client).
+    /// Darks/bias sets are taken in rounds, `count` frames per set per round.
+    /// </summary>
+    public sealed class FillSettings {
+        /// <summary>none (default) | darks | bias | target_scheduler</summary>
+        [JsonPropertyName("mode")] public string Mode { get; set; } = FillPlanner.None;
+        /// <summary>When darks/bias rounds stop: a twilight event or HH:MM. Target Scheduler stops by its own rules.</summary>
+        [JsonPropertyName("until")] public string Until { get; set; } = DarkPlanner.AstronomicalDawn;
+        /// <summary>Darks/bias only. Bias ignores `exposure` (the camera's shortest).</summary>
+        [JsonPropertyName("sets")] public List<DarkSet> Sets { get; set; } = new();
     }
 }

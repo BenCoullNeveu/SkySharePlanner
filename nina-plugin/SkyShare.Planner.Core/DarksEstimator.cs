@@ -15,9 +15,12 @@ namespace SkyShare.Planner.Core {
         public double Seconds => Frames * Set.Exposure;
 
         /// <summary>"300s x20 · gain 100 · fixed"</summary>
+        /// <summary>A bias set (fill mode bias): no exposure time to show.</summary>
+        public bool Bias { get; init; }
+
         public string Label() {
             var s = Set;
-            var bits = new List<string> { $"{s.Exposure:0.##}s x{s.Count}" + (s.Repeat ? " per round" : "") };
+            var bits = new List<string> { (Bias ? $"bias x{s.Count}" : $"{s.Exposure:0.##}s x{s.Count}") + (s.Repeat ? " per round" : "") };
             bits.Add(s.Gain == -1 ? "camera gain" : $"gain {s.Gain}");
             if (s.Offset != -1) bits.Add($"offset {s.Offset}");
             if (s.Binning != 1) bits.Add($"bin {s.Binning}");
@@ -70,15 +73,24 @@ namespace SkyShare.Planner.Core {
         public static DarksEstimate Estimate(NightPlan plan, Site site, EstimateSettings s,
                                              TimeZoneInfo? zone = null, DateTime? notBefore = null) {
             zone ??= TimeZoneInfo.Local;
-            var d = plan.Darks;
             var night = DateOnly.ParseExact(plan.Night, "yyyy-MM-dd", CultureInfo.InvariantCulture);
             var w = NightEstimator.Twilight(night, site, zone);
-            var notes = new List<string>();
             var start = w.Dusk;
             if (notBefore is { } nb && nb > w.Dusk && nb < w.Dawn) start = nb;
-            var until = UntilTime(night, site, d.Until, zone);
+            return Simulate(plan.Darks, w, start, site, s, zone);
+        }
+
+        /// <summary>
+        /// The darks from `start` (a calibration night's dusk, or a fill's start after the
+        /// targets). `bias`: label the sets as bias frames.
+        /// </summary>
+        public static DarksEstimate Simulate(DarkSettings d, NightWindow w, DateTime start, Site site, EstimateSettings s,
+                                             TimeZoneInfo? zone = null, bool bias = false) {
+            zone ??= TimeZoneInfo.Local;
+            var notes = new List<string>();
+            var until = UntilTime(w.Night, site, d.Until, zone);
             var untilName = DarkPlanner.UntilLabel(d.Until);
-            var sets = d.Sets.Select(x => new DarkSetEstimate(x)).ToList();
+            var sets = d.Sets.Select(x => new DarkSetEstimate(x) { Bias = bias }).ToList();
             var t = start;
             var rounds = 0;
 

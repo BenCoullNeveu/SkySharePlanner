@@ -51,7 +51,12 @@ namespace SkyShare.Planner.Sequencer {
         }
 
         /// <param name="created">Filled with (plan set index, item) so frames can be counted per set.</param>
-        public List<ISequenceItem> Build(DarkSettings darks, List<(int index, TakeManyExposures item)> created) {
+        /// <param name="imageType">DARK, or BIAS for bias fill frames.</param>
+        /// <param name="label">Container name prefix: "DARKS", or "FILL DARKS" / "FILL BIAS" for the fill.</param>
+        /// <param name="setLabel">Text for one set's item name; default "Dark &lt;set&gt;".</param>
+        public List<ISequenceItem> Build(DarkSettings darks, List<(int index, TakeManyExposures item)> created,
+                                         string imageType = "DARK", string label = "DARKS",
+                                         Func<DarkSet, string>? setLabel = null) {
             var items = new List<ISequenceItem>();
             if (darks.Sets.Count == 0) return items;
 
@@ -66,8 +71,8 @@ namespace SkyShare.Planner.Sequencer {
                 var repeat = phase.Kind == DarkPhaseKind.Repeat;
                 var container = new SequentialContainer {
                     Name = SequenceTree.GeneratedPrefix + (repeat
-                        ? $"DARKS (until {DarkPlanner.UntilLabel(darks.Until)})"
-                        : "DARKS (fixed)"),
+                        ? $"{label} (until {DarkPlanner.UntilLabel(darks.Until)})"
+                        : $"{label} (fixed)"),
                 };
 
                 // Fixed: run the list once. Repeat: no loop condition, so rounds repeat
@@ -79,7 +84,7 @@ namespace SkyShare.Planner.Sequencer {
                 foreach (var i in phase.SetIndices) {
                     var set = darks.Sets[i];
                     var tme = new TakeManyExposures(profile, camera, imaging, imageSave, imageHistory) {
-                        Name = $"Dark {set}",
+                        Name = setLabel?.Invoke(set) ?? $"Dark {set}",
                     };
                     var take = tme.GetTakeExposure()
                         ?? throw new InvalidOperationException("NINA's Take Many Exposures has no Take Exposure; the SkyShare plugin needs updating.");
@@ -87,7 +92,7 @@ namespace SkyShare.Planner.Sequencer {
                     take.Gain = set.Gain;
                     take.Offset = set.Offset;
                     take.Binning = new BinningMode((short)set.Binning, (short)set.Binning);
-                    take.ImageType = "DARK";
+                    take.ImageType = imageType;
                     (tme.GetLoopCondition()
                         ?? throw new InvalidOperationException("NINA's Take Many Exposures has no Loop condition; the SkyShare plugin needs updating."))
                         .Iterations = set.Count;

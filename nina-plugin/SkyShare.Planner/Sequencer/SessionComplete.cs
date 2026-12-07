@@ -72,7 +72,8 @@ namespace SkyShare.Planner.Sequencer {
                 var (flatSets, flatsSkipped) = PlanStore.FlatResults();
                 var manifest = SessionManifestBuilder.Build(
                     plan, Path.GetFileName(planPath), PlanStore.LightCounts(),
-                    flatSets, flatsSkipped, DateTime.UtcNow, PlanStore.DarkResults());
+                    flatSets, flatsSkipped, DateTime.UtcNow, PlanStore.DarkResults(),
+                    PlanStore.FillResults());
 
                 var dir = Path.GetDirectoryName(planPath)!;
                 var final = Path.Combine(dir, SessionManifestBuilder.ManifestFileName(Path.GetFileName(planPath)));
@@ -84,7 +85,10 @@ namespace SkyShare.Planner.Sequencer {
                 var captured = string.Join(", ", manifest.Targets.Where(t => t.Ran).Select(t => $"{t.Name} ({t.LightsTotal})"));
                 StatusReporter.Report("session_complete",
                     $"{manifest.Outcome}: {(captured.Length > 0 ? captured : "no lights")}; " +
-                    $"{manifest.Flats.FramesTotal} flats; {manifest.Darks.FramesTotal} darks; {manifest.Actions.Count} job(s) for SkyStack",
+                    $"{manifest.Flats.FramesTotal} flats; {manifest.Darks.FramesTotal} darks; " +
+                    (manifest.Fill.Mode == FillPlanner.None ? "" : $"fill {manifest.Fill.Mode.Replace('_', ' ')} " +
+                        (manifest.Fill.Ran ? $"ran ({manifest.Fill.FramesTotal} frames)" : "did not run") + "; ") +
+                    $"{manifest.Actions.Count} job(s) for SkyStack",
                     new { manifest = LastManifest, manifest.Outcome, actions = manifest.Actions.Count });
             } catch (Exception e) {
                 Logger.Error($"[SkyShare] Session Complete failed: {e}"); // full stack trace

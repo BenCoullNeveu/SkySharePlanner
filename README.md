@@ -148,9 +148,11 @@ Night template (saved once; replaces TemplateSequence.json)
 │   └─ IMAGING INSTRUCTIONS
 │       └─ SkyShareAstro Session       ← NEW, holds the body of the night (see below)
 │           ├─ When Safe               (unchanged: safety condition + your triggers)
-│           │   └─ SkyShare Targets    ← NEW, replaces "TEMPLATE DSO"; leave empty
-│           │       ├─ ▶ NGC 7635      (generated at run time, see below)
-│           │       └─ ▶ M 31
+│           │   ├─ SkyShare Targets    ← NEW, replaces "TEMPLATE DSO"; leave empty
+│           │   │   ├─ ▶ NGC 7635      (generated at run time, see below)
+│           │   │   └─ ▶ M 31
+│           │   └─ SkyShare Fill       ← NEW, optional: time after the last target (see Fill)
+│           │       └─ Target Scheduler (your TS container; runs only when the plan says fill: target_scheduler)
 │           └─ When Unsafe …
 │
 └─ End
@@ -346,6 +348,26 @@ In the example, the plugin takes 20 × 300 s and 30 × 60 s first. It then alter
 * **Frame counts** in the session manifest come from each Take Exposure's own counter, which doesn't reset between rounds, so repeating sets are counted correctly.
 * Dark frames go through NINA's normal file pattern with image type `DARK`. Outside a target, `$$TARGETNAME$$` is empty.
 
+### Fill (time after the last target)
+
+A plan's `fill` says what happens once the last target is done, if there is night left. It runs in **SkyShare Fill**: put it in *When Safe* right after *SkyShare Targets*, and put your **Target Scheduler** container inside it (once, in the template).
+
+```json
+"fill": { "mode": "bias", "until": "astronomical_dawn",
+          "sets": [ { "count": 20, "gain": 0 }, { "count": 20, "gain": 100 } ] }
+```
+
+| `mode` | What SkyShare Fill does |
+|---|---|
+| `none` (default) | Nothing. The Target Scheduler inside it does **not** run. |
+| `target_scheduler` | Runs what's inside it (your Target Scheduler container). TS frames never belong to a client: they aren't counted for any plan target and get no SkyStack job. `until` and `sets` don't apply; TS stops by its own rules. |
+| `darks` / `bias` | Stops guiding, parks the mount, closes the flat panel (the same *Calibration nights* options as calibration-only nights), then takes rounds of `sets` until `until`: `count` frames per set per round. Bias uses the camera's shortest exposure (`exposure` is ignored). The Target Scheduler inside is set aside for the night, like *SkyShareAstro Session* does. If the cover can't be confirmed closed, the fill is skipped (`fill_cover_failed`) and the rest of the night runs. |
+
+* If the targets run until `until`/dawn, the fill is skipped (`fill_skipped`). A last target that cycles with no `end`, `max_frames` or `max_hours` only stops when it sets, so Load Plan warns that the fill may never start.
+* Fill time is not part of any reservation: fill frames don't change the manifest's `outcome`. The manifest has a `fill` section: `mode`, `ran`, and frames per darks/bias set.
+* As with calibration nights, set-aside items are only kept in memory: don't save the sequence as a template while a darks/bias fill plan is loaded.
+* Status events: `fill_started`, `fill_done`, `fill_skipped`, `fill_empty`, `fill_missing` (plan asks for a fill but the sequence has no SkyShare Fill), `fill_cover_failed`, `fill_build_failed`.
+
 ---
 
 ## 4. How targets are built
@@ -454,7 +476,7 @@ flowchart TD
 * Check without changing anything: `python -m skystack.session_watch --dry-run`.
 
 **Folder names must line up.** SkyStack looks for `LIGHT/<target>/<night>/`, so NINA's image file pattern has to produce that:
-* `$$TARGETNAME$$` gives the target folder. The plugin sets it to the plan's target name, and the bot names each target `<target> for <client>` (`M 31 for Jane Doe`), or just the target when there is no client, so folders sort by target and client.
+* `$$TARGETNAME$$` gives the target folder. The plugin sets it to the plan's target name, and the bot names each target `<target> <client>` (`M 31 Jane Doe`), or just the target when it has no client, so folders sort by target and client.
 * `$$DATEMINUS12$$` gives the session folder. It's the date the night started, the same as the plan's `night`.
 * For example: `$$IMAGETYPE$$\$$TARGETNAME$$\$$DATEMINUS12$$\$$IMAGETYPE$$\$$FILTER$$\…`. Keep the rest of your current pattern.
 
@@ -494,6 +516,8 @@ File name: `YYYY-MM-DD_<Client>.plan.json`. The date is the **evening the night 
 }
 ```
 
+**Several clients in one night.** Each target can name its own client in `targets[].client` (omit or `null` = the plan's `client`; `""` = no client, e.g. an observatory target). When targets do, the bot writes every target's client explicitly, sets the plan's `client` to the label `"John Doe & Jane Doe"`, and joins the names in the file name: `2026-12-07_JohnDoe+JaneDoe.plan.json`. It's still one plan per night. The session manifest gives each target's `client` and a `clients` list. See `examples/2026-11-13_JohnDoe+JaneDoe.plan.json`, which also has a darks `fill`.
+
 `processing` is passed through to the session manifest as SkyStack actions (§6). `null` means use SkyStack's config default. Set `"enabled": false` for capture-only nights. A darks-only night has no targets, so it never queues a SkyStack job, and the watcher reports it as "darks only". Target names are also SkyStack folder names, so they must be unique within a plan.
 
 The full definition is in [`schema/plan.schema.json`](schema/plan.schema.json), and there are example plans in [`examples/`](examples/), one per feature (see §8). The newer examples use the NINA simulator's filter names (`Filter 0`–`Filter 3`, `R`, `G`, `B`) and short exposures, so they run quickly on the simulator. `gain` and `offset` default to `-1`, meaning the camera default. `start` and `end` are local 24-hour times.
@@ -512,7 +536,8 @@ SkySharePlanner/
 │  ├─ 2026-11-09_JohnSmith.plan.json    cycle mode (L×3 R G B), max_frames, next_target_altitude, max_hours
 │  ├─ 2026-11-10_AlexRivera.plan.json   three targets, by filter, end/start hand-off, max_frames + max_hours, flats off
 │  ├─ 2026-11-11_BadPlan.plan.json      deliberately invalid: shows the errors Load Plan reports
-│  └─ 2026-11-12_Calibration.plan.json  darks only: fixed sets, then rounds until astronomical dawn
+│  ├─ 2026-11-12_Calibration.plan.json  darks only: fixed sets, then rounds until astronomical dawn
+│  └─ 2026-11-13_JohnDoe+JaneDoe.plan.json  two clients + a no-client target, darks fill after the targets
 ├─ python/
 │  ├─ skyshare_plan.py                model, validate, plan_from_wizard, atomic write_plan, summary
 │  ├─ bot_integration.py              publish_from_bot() + StatusTailer for skysharebot.py
@@ -538,6 +563,7 @@ SkySharePlanner/
       ├─ Sequencer/SkyShareTargets.cs container
       ├─ Sequencer/TargetBuilder.cs
       ├─ Sequencer/SkyShareFlats.cs   container
+      ├─ Sequencer/SkyShareFill.cs    container (time after the targets: Target Scheduler / darks / bias)
       ├─ Sequencer/FlatsBuilder.cs
       ├─ Sequencer/SessionComplete.cs instruction (writes the manifest)
       └─ Resources/DataTemplates.xaml sequencer UI

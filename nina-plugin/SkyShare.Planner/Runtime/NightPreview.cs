@@ -25,14 +25,18 @@ namespace SkyShare.Planner.Runtime {
                     if (plan.Darks.Sets.Count > 0) await PublishDarks(plan, planPath, site, settings);
                     return;
                 }
-                var est =await Task.Run(() => NightEstimator.Estimate(plan, site, settings, notBefore: DateTime.Now));
-                var markdown = NightSummary.Markdown(plan, est, settings);
+                var est = await Task.Run(() => NightEstimator.Estimate(plan, site, settings, notBefore: DateTime.Now));
+                // The fill starts when the targets finish; a TS fill runs TS's own preview from then.
+                var fillEst = FillEstimator.Estimate(plan, est, site, settings);
+                var ts = fillEst is null ? null : await FillPreview.WithScheduler(fillEst, profile);
+                var fill = ts?.Fill;
+                var markdown = NightSummary.Markdown(plan, est, settings, fill);
 
                 byte[]? png = null;
                 string? imageName = null;
                 if (plan.Targets.Count > 0) {
                     try {
-                        png = await Task.Run(() => NightChart.RenderPng(plan, est, site, settings.MinAltitude));
+                        png = await Task.Run(() => NightChart.RenderPng(plan, est, site, settings.MinAltitude, fill: fill));
                         var imagePath = Path.ChangeExtension(planPath, null) + ".night.png"; // x.plan.json -> x.plan.night.png
                         await File.WriteAllBytesAsync(imagePath, png);
                         imageName = Path.GetFileName(imagePath);
@@ -62,6 +66,7 @@ namespace SkyShare.Planner.Runtime {
                 StatusReporter.ReportWithImages("night_estimate", summary, markdown, files, new {
                     image = imageName,
                     dusk = est.Dusk, dawn = est.Dawn, imaging_start = est.ImagingStart, finish = est.Finish,
+                    fill = fill is null ? null : new { mode = fill.Mode, start = fill.Start, end = fill.End, skipped = fill.SkippedReason },
                     targets = est.Targets.Select(t => new {
                         name = t.Name, skipped = t.Skipped, outcome = t.Outcome,
                         start = t.ImagingStart, end = t.End, frames = t.FrameCount,
@@ -71,6 +76,8 @@ namespace SkyShare.Planner.Runtime {
                 });
                 foreach (var t in est.Targets.Where(t => t.Skipped))
                     StatusReporter.Warn("target_not_reached", $"{t.Name}: {t.Outcome} (clear-sky estimate)");
+                if (ts != null)
+                    await FillPreview.Publish(plan, est, ts, site, Path.ChangeExtension(planPath, null), "fill_preview");
             } catch (Exception e) {
                 StatusReporter.Warn("night_estimate_failed", $"could not estimate the night: {e.Message}");
             }

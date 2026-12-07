@@ -23,7 +23,8 @@ namespace SkyShare.Planner.Core {
         double DitherSeconds = 30,          // dither + guiding settle
         double FrameOverheadSeconds = 5,    // download + save per frame
         double FilterChangeSeconds = 10,
-        double MeridianFlipSeconds = 300);
+        double MeridianFlipSeconds = 300,
+        double ParkCoverSeconds = 180);     // fill darks/bias: stop guiding, park, close the flat panel
 
     /// <summary>Planned frames for one exposure line of a target.</summary>
     public sealed record FrameEstimate(string Filter, double Exposure, int Frames);
@@ -58,7 +59,11 @@ namespace SkyShare.Planner.Core {
         DateTime ImagingStart,
         IReadOnlyList<TargetEstimate> Targets,
         DateTime? Finish,
-        IReadOnlyList<string> Notes);
+        IReadOnlyList<string> Notes,
+        DateTime? TargetsDone = null) {
+        /// <summary>When SkyShare Targets hands over (to SkyShare Fill): after the last target, imaged or skipped.</summary>
+        public DateTime Handover => TargetsDone ?? Finish ?? ImagingStart;
+    }
 
     /// <summary>
     /// The Moon relative to a target while it is imaged: closest separation (degrees,
@@ -116,7 +121,7 @@ namespace SkyShare.Planner.Core {
                 results.Add(r);
                 if (!r.Skipped) finish = r.End;
             }
-            return new NightEstimate(night, sunset, dusk, dawn, sunrise, label, start, results, finish, notes);
+            return new NightEstimate(night, sunset, dusk, dawn, sunrise, label, start, results, finish, notes, t);
         }
 
         private static TargetEstimate RunTarget(PlanTarget tg, PlanTarget? next, Site site, TimeZoneInfo zone,

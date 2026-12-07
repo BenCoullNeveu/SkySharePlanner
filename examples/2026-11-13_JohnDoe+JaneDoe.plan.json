@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "night": "2026-11-13",
+  "client": "John Doe & Jane Doe",
+  "created_by": "discord",
+  "created_utc": "2026-11-12T21:00:00Z",
+  "targets": [
+    {
+      "name": "M 31 John Doe",
+      "client": "John Doe",
+      "ra": "00:42:44.3",
+      "dec": "+41:16:09",
+      "rotation": 0,
+      "end": "21:30",
+      "exposures": [
+        { "filter": "Filter 0", "exposure": 10, "count": 6, "gain": 100 }
+      ]
+    },
+    {
+      "name": "M 33 Jane Doe",
+      "client": "Jane Doe",
+      "ra": "01:33:50.9",
+      "dec": "+30:39:36",
+      "rotation": 0,
+      "start": "21:30",
+      "end": "23:00",
+      "exposures": [
+        { "filter": "R", "exposure": 10, "count": 4, "gain": 100 },
+        { "filter": "G", "exposure": 10, "count": 4, "gain": 100 }
+      ]
+    },
+    {
+      "name": "NGC 7000",
+      "client": "",
+      "ra": "20:58:47.0",
+      "dec": "+44:19:48",
+      "rotation": 0,
+      "end": "00:30",
+      "exposures": [
+        { "filter": "B", "exposure": 10, "count": 4, "gain": 100 }
+      ]
+    }
+  ],
+  "flats": { "enabled": true, "count": 10 },
+  "fill": {
+    "mode": "darks",
+    "until": "astronomical_dawn",
+    "sets": [
+      { "exposure": 10, "count": 2, "gain": 100 }
+    ]
+  }
+}

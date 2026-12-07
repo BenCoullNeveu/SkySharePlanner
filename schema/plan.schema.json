@@ -20,11 +20,12 @@
       "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
     },
     "client": {
+      "description": "Client label for the night. With several clients it lists them (\"John Doe & Jane Doe\") and each target names its own in targets[].client.",
       "type": [
         "string",
         "null"
       ],
-      "maxLength": 64
+      "maxLength": 200
     },
     "camera_temperature": {
       "description": "Camera set point (deg C) for the night, used by SkyShare: Set Temperature. Omit or null = the instruction's own value (default 0).",
@@ -162,6 +163,47 @@
           "description": "client zip export; null = SkyStack default (client_targets)"
         }
       }
+    },
+    "fill": {
+      "description": "What runs after the last target, in the SkyShare Fill container: nothing, dark or bias frames (mount parked, panel closed), or the Target Scheduler container placed inside SkyShare Fill. Fill time is never part of a client's reservation: Target Scheduler frames get no client and no SkyStack job.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "none",
+            "darks",
+            "bias",
+            "target_scheduler"
+          ],
+          "default": "none"
+        },
+        "until": {
+          "description": "When the darks/bias rounds stop: a twilight event or a local HH:MM time. Target Scheduler stops by its own rules.",
+          "default": "astronomical_dawn",
+          "anyOf": [
+            {
+              "enum": [
+                "astronomical_dawn",
+                "nautical_dawn",
+                "civil_dawn",
+                "sunrise"
+              ]
+            },
+            {
+              "$ref": "#/$defs/hhmm"
+            }
+          ]
+        },
+        "sets": {
+          "description": "darks/bias: frames per set per round; rounds repeat until `until`. Bias ignores `exposure`. Must be empty or omitted for target_scheduler.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/fill_set"
+          }
+        }
+      }
     }
   },
   "$defs": {
@@ -183,7 +225,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 80,
-          "description": "Also the SkyStack target folder (LIGHT/<name>/). The bot names it '<target> for <client>', e.g. 'M 31 for Jane Doe' (just the target when there is no client)."
+          "description": "Also the SkyStack target folder (LIGHT/<name>/). The bot appends the target's client, e.g. 'M 31 Jane Doe' (just the target when it has no client)."
         },
         "ra": {
           "description": "J2000, HH:MM:SS(.s)",
@@ -223,6 +265,14 @@
               "type": "null"
             }
           ]
+        },
+        "client": {
+          "description": "Whose target this is. Omit or null = the plan's client; \"\" = no client. Lets one night hold several clients' targets.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
         },
         "cycle": {
           "description": "false: shoot each filter's full count in turn. true: repeat cycles of exposures[].count frames per filter (e.g. L 3, R 1, G 1, B 1), dithering once per cycle, until a limit (end, max_frames, max_hours, next_target_altitude), the altitude limit or dawn stops the target.",
@@ -357,6 +407,44 @@
           "type": "boolean",
           "default": false,
           "description": "true: keep taking rounds of this set until `until`."
+        }
+      }
+    },
+    "fill_set": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count"
+      ],
+      "properties": {
+        "exposure": {
+          "description": "Seconds. Required for darks (0-3600]; ignored for bias (the camera's shortest).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3600,
+          "default": 0
+        },
+        "count": {
+          "description": "Frames per round.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000
+        },
+        "gain": {
+          "type": "integer",
+          "minimum": -1,
+          "default": -1
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": -1,
+          "default": -1
+        },
+        "binning": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "default": 1
         }
       }
     }

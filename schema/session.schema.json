@@ -31,6 +31,13 @@
         "null"
       ]
     },
+    "clients": {
+      "description": "Every client with a target tonight, in target order.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "plan_file": {
       "type": "string"
     },
@@ -58,6 +65,13 @@
           "name": {
             "description": "SkyStack target folder: LIGHT/<name>/",
             "type": "string"
+          },
+          "client": {
+            "description": "Whose target this is; null = no client.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "session": {
             "description": "Session folder: LIGHT/<name>/<session>/",
@@ -149,6 +163,31 @@
               }
             }
           }
+        },
+        "frames_total": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "fill": {
+      "description": "Time after the targets (plan `fill`). Not part of any client's reservation; never produces actions.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "none",
+            "darks",
+            "bias",
+            "target_scheduler"
+          ]
+        },
+        "ran": {
+          "type": "boolean"
+        },
+        "sets": {
+          "description": "darks/bias frames per set (same shape as darks.sets). Empty for target_scheduler.",
+          "type": "array"
         },
         "frames_total": {
           "type": "integer",

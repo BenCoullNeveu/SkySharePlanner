@@ -27,8 +27,13 @@ namespace SkyShare.Planner.Runtime {
             { "#4FC3F7", "#FFB74D", "#81C784", "#E57373", "#BA68C8", "#FFF176", "#4DB6AC", "#F06292" };
 
         /// <summary>The SkyShare plan preview chart.</summary>
-        public static byte[] RenderPng(NightPlan plan, NightEstimate est, Site site, double minAltitude, TimeZoneInfo? zone = null) =>
-            RenderPng(ChartModels.FromEstimate(plan, est, minAltitude), site, zone);
+        public static byte[] RenderPng(NightPlan plan, NightEstimate est, Site site, double minAltitude, TimeZoneInfo? zone = null,
+                                       FillEstimate? fill = null) =>
+            RenderPng(ChartModels.FromEstimate(plan, est, minAltitude, fill), site, zone);
+
+        /// <summary>The fill's flat bar sits at this altitude (it has no altitude curve of its own).</summary>
+        private const double FillAltitude = 12;
+        private const string FillColor = "#B0BEC5", FillTsColor = "#9FA8DA";
 
         /// <summary>Renders on a private STA thread (WPF drawing needs one); safe to call from anywhere.</summary>
         public static byte[] RenderPng(ChartModel model, Site site, TimeZoneInfo? zone = null) {
@@ -48,8 +53,10 @@ namespace SkyShare.Planner.Runtime {
             var est = m.Window;
             var series = m.Series;
             var from = est.Sunset.AddMinutes(-30);
-            var to = est.Sunrise.AddMinutes(30);
-            var rows = Math.Min(series.Count, MaxLegendRows + 1);
+            var fill = m.Fill;
+            var fillColor = fill?.Name.Contains("Target Scheduler") == true ? FillTsColor : FillColor;
+            var to = (fill is { Skipped: false } && fill.End > est.Sunrise ? fill.End : est.Sunrise).AddMinutes(30);
+            var rows = Math.Min(series.Count, MaxLegendRows + 1) + (fill is null ? 0 : 1);
             var H = (int)(T + PlotH + 34 + rows * 18 + 12);
             double plotW = W - L - R, plotH = PlotH;
             double X(DateTime t) => L + (t - from).TotalMinutes / (to - from).TotalMinutes * plotW;
@@ -116,25 +123,51 @@ namespace SkyShare.Planner.Runtime {
                     }
                 }
 
+                if (m.Marker is { } mk) {
+                    // Before the marker the night belongs to the SkyShare targets, not TS: dim it.
+                    var dim = Brush("#16181f").Clone(); dim.Opacity = 0.55; dim.Freeze();
+                    dc.DrawRectangle(dim, null, new Rect(L, T, Math.Max(0, X(mk.Time) - L), plotH));
+                    var pen = new Pen(Brush(FillTsColor), 1.2) { DashStyle = new DashStyle(new double[] { 6, 4 }, 0) };
+                    dc.DrawLine(pen, new Point(X(mk.Time), T - 4), new Point(X(mk.Time), T + plotH));
+                    Text(dc, mk.Label, Math.Max(L + 2, X(mk.Time) - 4 - Measure(mk.Label, 11, false)), T + plotH - 36, 11, FillTsColor);
+                }
+
+                // Fill: a flat bar after the targets, thin while parking / closing the panel.
+                if (fill is { Skipped: false }) {
+                    var y = Y(FillAltitude);
+                    var brush = Brush(fillColor);
+                    var thin = new Pen(brush, 1.6) { DashStyle = new DashStyle(new double[] { 1, 2.5 }, 0), DashCap = PenLineCap.Round };
+                    var thick = new Pen(brush, 6) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+                    var framesFrom = fill.FramesStart ?? fill.Start;
+                    if (framesFrom > fill.Start) dc.DrawLine(thin, new Point(X(fill.Start), y), new Point(X(framesFrom), y));
+                    if (fill.End > framesFrom) dc.DrawLine(thick, new Point(X(framesFrom), y), new Point(X(fill.End), y));
+                    var label = fill.Name.Replace("Fill: ", "fill: ");
+                    Text(dc, label, Math.Min(X(framesFrom) + 4, W - R - Measure(label, 11, false)), y - 18, 11, fillColor);
+                }
+
                 // Vertical lines where the sequence switches target.
                 var change = new Pen(Brush("#c8ccd8"), 1) { DashStyle = new DashStyle(new double[] { 4, 3 }, 0) };
-                var starts = series.SelectMany((sr, i) => sr.Imaging.Select(g => (g.Start, i))).OrderBy(x => x.Start).ToList();
+                var starts = series.SelectMany((sr, i) => sr.Imaging.Select(g => (g.Start, i))).ToList();
+                const int FillIndex = -1;
+                if (fill is { Skipped: false }) starts.Add((fill.Start, FillIndex));
+                starts = starts.OrderBy(x => x.Start).ToList();
                 var rowEnds = new double[4];   // labels go in the first row they don't overlap
                 var seen = new HashSet<int>();
                 foreach (var (s0, i) in starts) {
                     dc.DrawLine(change, new Point(X(s0), T - 4), new Point(X(s0), T + plotH));
-                    var label = seen.Add(i) ? $"{i + 1}. {series[i].Name}  {s0:HH:mm}" : $"{i + 1}  {s0:HH:mm}"; // name on first visit only
+                    var label = i == FillIndex ? $"F. {fill!.Name}  {s0:HH:mm}"
+                              : seen.Add(i) ? $"{i + 1}. {series[i].Name}  {s0:HH:mm}" : $"{i + 1}  {s0:HH:mm}"; // name on first visit only
                     var x0 = X(s0) + 4;
                     var w = Measure(label, 12, false);
                     if (x0 + w > W - R) x0 = W - R - w;
                     var r = Array.FindIndex(rowEnds, e => e < x0);
                     if (r < 0) r = Array.IndexOf(rowEnds, rowEnds.Min());
                     rowEnds[r] = x0 + w + 6;
-                    Text(dc, label, x0, T + 4 + r * 16, 12, Palette[i % Palette.Length]);
+                    Text(dc, label, x0, T + 4 + r * 16, 12, i == FillIndex ? fillColor : Palette[i % Palette.Length]);
                 }
                 if (m.Finish is { } fin) {
                     dc.DrawLine(change, new Point(X(fin), T - 4), new Point(X(fin), T + plotH));
-                    Text(dc, $"done {fin:HH:mm}", X(fin) + 4, T + plotH - 36, 11, "#c8ccd8");
+                    Text(dc, fill is { Skipped: false } ? $"targets done {fin:HH:mm}" : $"done {fin:HH:mm}", X(fin) + 4, T + plotH - 36, 11, "#c8ccd8");
                 }
 
                 // Title.
@@ -167,6 +200,12 @@ namespace SkyShare.Planner.Runtime {
                     var maxW = W - R - descX;
                     Text(dc, Fit(sr.Legend, 13, maxW), descX, y, 13, sr.Warn ? "#E57373" : "#c8ccd8");
                 }
+                if (fill != null) {
+                    var y = ly + (rows - 1) * 18;
+                    dc.DrawRectangle(Brush(fillColor), null, new Rect(L, y + 4, 18, 8));
+                    Text(dc, Fit($"F. {fill.Name}", 13, descX - L - 34), L + 26, y, 13, "#e8eaf0", bold: true);
+                    Text(dc, Fit(fill.Legend, 13, W - R - descX), descX, y, 13, fill.Skipped ? "#E57373" : "#c8ccd8");
+                }
             }
 
             var bmp = new RenderTargetBitmap(W, H, 96, 96, PixelFormats.Pbgra32);
@@ -185,10 +224,24 @@ namespace SkyShare.Planner.Runtime {
         /// is exposing, over the same twilight shading, with start / until / done lines.
         /// Same look as the bot's night_chart.render_darks_png.
         /// </summary>
-        public static byte[] RenderDarksPng(NightPlan plan, DarksEstimate est, Site site, TimeZoneInfo? zone = null) {
+        public static byte[] RenderDarksPng(NightPlan plan, DarksEstimate est, Site site, TimeZoneInfo? zone = null) =>
+            RenderDarksPng($"Calibration night {est.Window.Night:yyyy-MM-dd}" + (string.IsNullOrWhiteSpace(plan.Client) ? "" : $" — {plan.Client}"),
+                           $"darks estimate · {est.FrameCount} frames · {NightSummary.Hours(est.Seconds)} of exposures", est, site, zone);
+
+        /// <summary>The fill's darks / bias rounds after the targets, on the same timeline chart.</summary>
+        public static byte[] RenderFillPng(NightPlan plan, FillEstimate fill, Site site, TimeZoneInfo? zone = null) {
+            var est = fill.Darks ?? throw new ArgumentException("not a darks/bias fill");
+            return RenderDarksPng(
+                $"Fill {est.Window.Night:yyyy-MM-dd}: {fill.Mode} after the targets" + (string.IsNullOrWhiteSpace(plan.Client) ? "" : $" — {plan.Client}"),
+                $"{fill.Mode} estimate · {est.FrameCount} frames" +
+                (fill.Mode == FillPlanner.Darks ? $" · {NightSummary.Hours(est.Seconds)} of exposures" : "") +
+                $" · targets done {fill.Start:HH:mm}, then park + close the panel", est, site, zone);
+        }
+
+        public static byte[] RenderDarksPng(string title, string subtitle, DarksEstimate est, Site site, TimeZoneInfo? zone = null) {
             byte[]? png = null; Exception? error = null;
             var thread = new Thread(() => {
-                try { png = RenderDarks(plan, est, site, zone ?? TimeZoneInfo.Local); } catch (Exception e) { error = e; }
+                try { png = RenderDarks(title, subtitle, est, site, zone ?? TimeZoneInfo.Local); } catch (Exception e) { error = e; }
             });
             thread.SetApartmentState(ApartmentState.STA);
             thread.IsBackground = true;
@@ -198,14 +251,12 @@ namespace SkyShare.Planner.Runtime {
             return png!;
         }
 
-        private static byte[] RenderDarks(NightPlan plan, DarksEstimate est, Site site, TimeZoneInfo zone) {
+        private static byte[] RenderDarks(string title, string subtitle, DarksEstimate est, Site site, TimeZoneInfo zone) {
             const double T = NightChart.T + 14; // room for the start / until labels under the subtitle
             var w = est.Window;
             var sets = est.Sets;
             var n = Math.Max(1, sets.Count);
             double plotH = Math.Min(440, Math.Max(180, 46 * n + 60));
-            var title = $"Calibration night {w.Night:yyyy-MM-dd}" + (string.IsNullOrWhiteSpace(plan.Client) ? "" : $" — {plan.Client}");
-            var subtitle = $"darks estimate · {est.FrameCount} frames · {NightSummary.Hours(est.Seconds)} of exposures";
             var from = (est.Start < w.Sunset ? est.Start : w.Sunset).AddMinutes(-30);
             var to = new[] { w.Sunrise, est.Finish, est.Until }.Max().AddMinutes(30);
             var rows = Math.Min(sets.Count, MaxLegendRows + 1);
@@ -273,7 +324,7 @@ namespace SkyShare.Planner.Runtime {
                     dc.DrawRectangle(Brush(Palette[i % Palette.Length]), null, new Rect(L, y + 4, 18, 8));
                     Text(dc, Fit($"{i + 1}. {e.Label()}", 13, 360), L + 26, y, 13, "#e8eaf0", bold: true);
                     var when = e.Blocks.Count > 0 ? $"{e.Blocks[0].Start:HH:mm}–{e.Blocks[^1].End:HH:mm}" : "not reached";
-                    var desc = $"{e.Frames} frame(s) · {NightSummary.Hours(e.Seconds)} · {when}";
+                    var desc = e.Bias ? $"{e.Frames} frame(s) · {when}" : $"{e.Frames} frame(s) · {NightSummary.Hours(e.Seconds)} · {when}";
                     Text(dc, Fit(desc, 13, W - R - descX), descX, y, 13, e.Frames > 0 ? "#c8ccd8" : "#E57373");
                 }
             }

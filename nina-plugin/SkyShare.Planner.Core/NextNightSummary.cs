@@ -13,7 +13,7 @@ namespace SkyShare.Planner.Core {
         private const string Footer = "-# Clear-sky estimate; tonight's Load Plan or Scheduler Preview posts the full preview.";
 
         /// <summary>Imaging plan: one line per target.</summary>
-        public static string Plan(NightPlan plan, NightEstimate est) {
+        public static string Plan(NightPlan plan, NightEstimate est, FillEstimate? fill = null) {
             var imaged = est.Targets.Where(t => !t.Skipped).ToList();
             var lines = new List<string> {
                 $"**Next night {est.Night:yyyy-MM-dd}** · SkyShare plan" + (string.IsNullOrWhiteSpace(plan.Client) ? "" : $" for {plan.Client}"),
@@ -27,6 +27,9 @@ namespace SkyShare.Planner.Core {
                     : $"{i + 1}. {t.Name} {t.ImagingStart:HH:mm}–{t.End:HH:mm}, {NightSummary.Hours(t.IntegrationSeconds)}");
             }
             if (imaged.Count == 0) lines.Add("WARNING: nothing would be imaged with this plan.");
+            if (fill != null)
+                lines.Add(fill.Skipped ? $"Fill ({fill.Name}): WARNING: skipped, {fill.SkippedReason}"
+                                       : $"Fill: {fill.Name} {FillEstimator.Describe(fill)}");
             lines.Add(Footer);
             return Trim(lines);
         }
