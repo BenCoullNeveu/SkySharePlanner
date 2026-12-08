@@ -169,7 +169,7 @@ namespace SkyShare.Planner.Tests {
             var fp = FlatPlanner.Plan(TwoTargets(35), BothRan(), hasRotator: true);
             Assert.That(fp.Groups, Has.Count.EqualTo(2));
             Assert.That(fp.Groups[0].Targets, Is.EqualTo(new[] { "B" }));     // last target = current orientation
-            Assert.That(fp.Groups[0].MechanicalPosition, Is.Null);            // no move needed
+            Assert.That(fp.Groups[0].MechanicalPosition, Is.EqualTo(45));     // back to B's position (a fill may have turned it)
             Assert.That(fp.Groups[1].MechanicalPosition, Is.EqualTo(10));     // move back to A's recorded position
         }
 
@@ -193,7 +193,7 @@ namespace SkyShare.Planner.Tests {
             var fp = FlatPlanner.Preview(TwoTargets(35), hasRotator: true);
             Assert.That(fp.Groups, Has.Count.EqualTo(2));
             Assert.That(fp.Groups[0].Targets, Is.EqualTo(new[] { "B" }));     // last in plan = current orientation
-            Assert.That(fp.Groups[0].RotatorPending, Is.False);
+            Assert.That(fp.Groups[0].RotatorPending, Is.True);
             Assert.That(fp.Groups[1].Targets, Is.EqualTo(new[] { "A" }));
             Assert.That(fp.Groups[1].MechanicalPosition, Is.Null);
             Assert.That(fp.Groups[1].RotatorPending, Is.True);
@@ -218,21 +218,36 @@ namespace SkyShare.Planner.Tests {
         }
 
         [Test]
-        public void Same_rotation_with_rotator_never_moves_rotator() {
+        public void Same_rotation_with_rotator_moves_to_the_latest_recorded_position() {
             var fp = FlatPlanner.Plan(TwoTargets(0.2), BothRan(), hasRotator: true);
-            Assert.That(fp.Groups.Single().MechanicalPosition, Is.Null);
+            Assert.That(fp.Groups.Single().MechanicalPosition, Is.EqualTo(45));
             var preview = FlatPlanner.Preview(TwoTargets(0.2), hasRotator: true);
             Assert.That(preview.Groups.Single().MechanicalPosition, Is.Null);
-            Assert.That(preview.Groups.Single().RotatorPending, Is.False);
+            Assert.That(preview.Groups.Single().RotatorPending, Is.True);
         }
 
         [Test]
-        public void Single_target_with_rotator_never_moves_rotator() {
+        public void Without_rotator_flats_never_move_it() {
+            var fp = FlatPlanner.Plan(TwoTargets(0.2), BothRan(), hasRotator: false);
+            Assert.That(fp.Groups.Single().MechanicalPosition, Is.Null);
+            Assert.That(FlatPlanner.Preview(TwoTargets(0.2), hasRotator: false).Groups.Single().RotatorPending, Is.False);
+        }
+
+        [Test]
+        public void Current_orientation_without_a_recorded_position_is_taken_where_it_is() {
+            var fp = FlatPlanner.Plan(TwoTargets(0.2), BothRan(null, null), hasRotator: true);
+            Assert.That(fp.Groups.Single().MechanicalPosition, Is.Null);
+            Assert.That(fp.Skipped, Is.Empty);
+        }
+
+        [Test]
+        public void Single_target_with_rotator_returns_to_its_position() {
+            // e.g. a Target Scheduler fill imaged at another angle after the target
             var plan = TwoTargets(35);
             plan.Targets.RemoveAt(1);
             var fp = FlatPlanner.Plan(plan, new Dictionary<int, TargetRunRecord> { [0] = new(true, 10) }, hasRotator: true);
-            Assert.That(fp.Groups.Single().MechanicalPosition, Is.Null);
-            Assert.That(FlatPlanner.Preview(plan, hasRotator: true).Groups.Single().RotatorPending, Is.False);
+            Assert.That(fp.Groups.Single().MechanicalPosition, Is.EqualTo(10));
+            Assert.That(FlatPlanner.Preview(plan, hasRotator: true).Groups.Single().RotatorPending, Is.True);
         }
     }
 

@@ -32,8 +32,10 @@ namespace SkyShare.Planner.Core {
     ///    position recorded while imaging that target.
     ///  - Without a rotator the camera is still at the LAST target's orientation, so
     ///    only that group is taken; the rest are reported as skipped.
-    ///  - The last target's group is always first (no rotator move needed). So with
-    ///    one target, or every target at the same rotation, flats never move the rotator.
+    ///  - The last target's group is always first. With a rotator it still moves back to
+    ///    that target's recorded position: whatever ran after the targets (a Target
+    ///    Scheduler fill, a manual slew) may have turned the camera. If nothing was
+    ///    recorded for it, it is taken where the camera is.
     /// </summary>
     public static class FlatPlanner {
         public const double RotationTolerance = 0.5; // degrees
@@ -100,7 +102,8 @@ namespace SkyShare.Planner.Core {
                     skipped.Add($"rotation {rot:0.#}° ({string.Join(", ", names)}): no rotator, camera is at a different angle");
                     continue;
                 }
-                bool pending = !isCurrent && mech is null && preview;
+                // Preview: every group needs a move once a rotator is there; positions are recorded while imaging.
+                bool pending = hasRotator && mech is null && preview;
                 if (!isCurrent && mech is null && !preview) {
                     skipped.Add($"rotation {rot:0.#}° ({string.Join(", ", names)}): no rotator position was recorded while imaging");
                     continue;
@@ -112,7 +115,7 @@ namespace SkyShare.Planner.Core {
                     .Distinct()
                     .ToList();
 
-                groups.Add(new FlatGroup(rot, isCurrent ? null : mech, specs, names, pending));
+                groups.Add(new FlatGroup(rot, hasRotator ? mech : null, specs, names, pending));
             }
             return new FlatPlan(groups, skipped);
         }

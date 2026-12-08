@@ -122,7 +122,7 @@ sequenceDiagram
     SS-->>U: Discord: "data is in, processing…", "all jobs finished"
 ```
 
-**When blocks appear:** target blocks are generated as soon as *Load Plan* succeeds, so tonight's targets are visible in the sequencer from the Start area onwards. (If *Load Plan* can't find a *SkyShare Targets* container, the container builds itself when it runs.) *Load Plan* also fills *SkyShare Flats* with a **preview** that assumes every target runs. Rotator moves to other orientations show as *"set after imaging"* and are disabled, because the rotator position is only recorded while imaging. When *SkyShare Flats* runs, it replaces the preview with the real flats: only targets that got frames, with the recorded rotator positions.
+**When blocks appear:** target blocks are generated as soon as *Load Plan* succeeds, so tonight's targets are visible in the sequencer from the Start area onwards. (If *Load Plan* can't find a *SkyShare Targets* container, the container builds itself when it runs.) *Load Plan* also fills *SkyShare Flats* with a **preview** that assumes every target runs. Rotator moves show as *"set after imaging"* and are disabled, because the rotator position is only recorded while imaging. When *SkyShare Flats* runs, it replaces the preview with the real flats: only targets that got frames, with the recorded rotator positions.
 
 **Problems show up in NINA.** Warnings (skipped flats, plan warnings) and errors (missing or invalid plan, a block that couldn't be built, a manifest that couldn't be written) go to NINA's log at that level and pop up as a NINA notification. They are also written to the status file with `"level": "warning"` or `"error"`.
 
@@ -221,7 +221,7 @@ And each flats block:
 | Plan field | Written to |
 |---|---|
 | `name`, `ra`, `dec` | DSO container `Target.TargetName`, `Target.InputCoordinates` (J2000). Center and the altitude condition take them from the container. |
-| `rotation` | `Target.PositionAngle`, used by *Slew, Center and Rotate*. Every target runs it, so a target still gets rotated if an earlier one was clouded out; NINA only moves the rotator when the solved angle is outside *Options → Plate Solving → Rotation tolerance* (about 1° keeps calibration consistent). A one-rotation night's flats need no rotator move. |
+| `rotation` | `Target.PositionAngle`, used by *Slew, Center and Rotate*. Every target runs it, so a target still gets rotated if an earlier one was clouded out; NINA only moves the rotator when the solved angle is outside *Options → Plate Solving → Rotation tolerance* (about 1° keeps calibration consistent). With a rotator, the flats always move back to the position recorded while imaging (a Target Scheduler fill may have turned the camera in between); without a rotator, only the last target's orientation gets flats. |
 | `start` / `end` | *Wait for Time* / *Loop until Time* (plain clock time). Left out if `null`. |
 | `exposures[]` | one Smart Exposure per entry: `SwitchFilter.Filter`, `TakeExposure.ExposureTime / Gain / Offset / Binning`, `LoopCondition.Iterations` |
 | `flats.count` | `LoopCondition.Iterations` inside each Trained Flat Exposure |
@@ -401,7 +401,7 @@ flowchart TD
     C --> D[Bucket by sky rotation ±0.5°]
     D --> E[Order: last target's orientation first<br/>= where the camera is now]
     E --> F{For each bucket}
-    F -- first bucket --> G[No rotator move]
+    F -- first bucket --> G[Move Rotator Mechanical → its recorded position<br/>if one was recorded: a fill may have turned the camera]
     F -- other bucket --> H{Rotator connected<br/>and position recorded?}
     H -- no --> S[Skip + warn:<br/>camera is at a different angle]
     H -- yes --> I[Move Rotator Mechanical → recorded position]
