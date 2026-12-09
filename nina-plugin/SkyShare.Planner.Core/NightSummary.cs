@@ -36,8 +36,13 @@ namespace SkyShare.Planner.Core {
             else
                 lines.Add("WARNING: Nothing would be imaged tonight with this plan.");
             if (fill != null)
-                lines.Add(fill.Skipped ? $"Fill ({fill.Name}): WARNING: skipped, {fill.SkippedReason}"
-                                       : $"Fill: **{fill.Name}** {FillEstimator.Describe(fill)}");
+                lines.Add(fill.Runs ? $"Fill: **{fill.Name}** {FillEstimator.Describe(fill)}"
+                          : fill.IsTargetScheduler ? $"Fill ({fill.Name}): not run, {fill.SkippedReason}"
+                          : $"Fill ({fill.Name}): WARNING: skipped, {fill.SkippedReason}");
+            var parked = FillEstimator.Parked(est, fill, s);
+            if (est.Targets.Count > 0 && parked.Count > 0)
+                lines.Add("Parked (nothing to run): " + string.Join(", ", parked.Select(p =>
+                    p.TargetIndex < 0 ? $"{p.Start:HH:mm} → dawn {p.End:HH:mm}" : $"{p.Start:HH:mm}–{p.End:HH:mm} before {p.BeforeTarget}")));
             lines.AddRange(est.Notes.Select(n => $"Note: {n}"));
             lines.Add($"-# Overheads: slew/center {s.SlewCenterSeconds / 60:0.#} min, autofocus {s.AutofocusSeconds / 60:0.#} min" +
                       (s.AutofocusSeconds > 0 && s.AutofocusEveryMinutes > 0 ? $" (+ every {s.AutofocusEveryMinutes:0} min)" : "") +

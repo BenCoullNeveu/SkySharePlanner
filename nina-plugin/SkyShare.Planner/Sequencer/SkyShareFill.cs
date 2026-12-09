@@ -24,11 +24,14 @@ namespace SkyShare.Planner.Sequencer {
 
     /// <summary>
     /// Fills the time left after the last target, as the plan's "fill" section says.
+    /// (A Target Scheduler fill also runs in the waits before targets: SkyShare Targets
+    /// copies what's inside this container into a "▶ Wait / fill" step before each target.)
     /// Put it inside "When Safe", right after SkyShare Targets, and put your Target
     /// Scheduler container inside it.
     ///
-    ///   none             - skipped (the Target Scheduler inside does not run)
-    ///   target_scheduler - runs what's inside (your Target Scheduler container).
+    ///   none             - skipped (the Target Scheduler inside does not run); parks the mount
+    ///   target_scheduler - runs what's inside (your Target Scheduler container), if at least
+    ///                      MinFillMinutes are left before dawn; otherwise parks the mount.
     ///                      TS frames never belong to a client and get no SkyStack job.
     ///   darks / bias     - stops guiding, parks the mount, closes the flat panel
     ///                      (Calibration nights options), then takes rounds of the fill
@@ -128,6 +131,9 @@ namespace SkyShare.Planner.Sequencer {
             setAside = null;
         }
 
+        /// <summary>The template's own items (your Target Scheduler container), even while set aside: copied into the gaps before targets.</summary>
+        public IReadOnlyList<ISequenceItem> TemplateItems() => setAside ?? OwnItems();
+
         /// <summary>The template's own items, not the generated ▶ blocks.</summary>
         private List<ISequenceItem> OwnItems() =>
             Items.Where(i => i.Name?.StartsWith(SequenceTree.GeneratedPrefix) != true).ToList();
@@ -143,13 +149,19 @@ namespace SkyShare.Planner.Sequencer {
 
             switch (fill.Mode) {
                 case FillPlanner.None:
-                    StatusReporter.Report("fill_skipped", "no fill in the plan");
+                    StatusReporter.Report("fill_skipped", "no fill in the plan; parking");
+                    await new MountControl(telescope, guider).Park("no fill after the targets", progress, token);
                     return;
 
                 case FillPlanner.TargetScheduler:
                     if (OwnItems().Count == 0) {
                         StatusReporter.Warn("fill_empty", "the plan asks for a Target Scheduler fill but SkyShare Fill is empty; " +
                                                           "put your Target Scheduler container inside it");
+                        return;
+                    }
+                    if (TooShortForScheduler() is { } reason) {
+                        StatusReporter.Report("fill_skipped", $"Target Scheduler fill skipped: {reason}");
+                        await new MountControl(telescope, guider).Park("no time for a fill after the targets", progress, token);
                         return;
                     }
                     PlanStore.FillRan = true;
@@ -181,6 +193,20 @@ namespace SkyShare.Planner.Sequencer {
             }
         }
 
+        /// <summary>Why there's no time for a Target Scheduler fill before dawn (under MinFillMinutes); null when there is.</summary>
+        private string? TooShortForScheduler() {
+            try {
+                var astro = profileService.ActiveProfile.AstrometrySettings;
+                var site = new Site(astro.Latitude, astro.Longitude);
+                var night = DateOnly.ParseExact(PlanStore.Plan!.Night, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+                var dawn = NightEstimator.Twilight(night, site, TimeZoneInfo.Local).Dawn;
+                return FillEstimator.AfterTargetsTooShort(DateTime.Now, dawn, SkyShareOptions.Get(profileService).EstimateSettings);
+            } catch (Exception e) {
+                NINA.Core.Utility.Logger.Warning($"[SkyShare] fill: could not check the time left before dawn: {e.Message}");
+                return null; // let TS decide
+            }
+        }
+
         /// <summary>True when the rounds' time condition already says stop (dawn / HH:MM is past).</summary>
         private bool UntilPassed() {
             try {
@@ -206,7 +232,7 @@ namespace SkyShare.Planner.Sequencer {
                 if (!await telescope.ParkTelescope(progress, token))
                     throw new Exception("the mount did not park");
             }
-            await FlatPanelPrep.Run(switches, flat, SkyShareOptions.Get(profileService), progress, token);
+            await FlatPanelPrep.RunAll(switches, flat, SkyShareOptions.Get(profileService), progress, token);
         }
 
         public override object Clone() {

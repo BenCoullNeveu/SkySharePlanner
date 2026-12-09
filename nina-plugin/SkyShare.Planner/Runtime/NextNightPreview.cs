@@ -75,7 +75,7 @@ namespace SkyShare.Planner.Runtime {
                 var imaged = est.Targets.Count(t => !t.Skipped);
                 summary = $"next night {night:yyyy-MM-dd}: SkyShare plan, {imaged}/{est.Targets.Count} target(s), " +
                           $"{NightSummary.Hours(est.Targets.Sum(t => t.IntegrationSeconds))} of exposures";
-                png = await Chart(() => NightChart.RenderPng(plan, est, site, o.MinAltitude, fill: ts?.Fill));
+                png = await Chart(() => NightChart.RenderPng(plan, est, site, o.MinAltitude, fill: ts?.Fill, settings: o.EstimateSettings));
                 Post(summary, markdown, png, file, new { night = night.ToString("yyyy-MM-dd"), source = "plan", plan = Path.GetFileName(path) });
                 if (ts != null) await FillPreview.Publish(plan, est, ts, site, imageBase: null, "next_night_fill_preview");
                 return summary;

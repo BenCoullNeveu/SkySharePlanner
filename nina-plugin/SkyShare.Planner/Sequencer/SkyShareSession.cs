@@ -27,7 +27,9 @@ namespace SkyShare.Planner.Sequencer {
     ///
     /// Imaging night (the plan has targets): runs them as they are.
     /// Calibration night (no targets): takes them out and puts the plan's calibration
-    /// sequence (its darks, see DarksBuilder) in their place, so no safety wait or dawn
+    /// sequence in their place: one SkyShare: Flat Panel instruction per panel step
+    /// (power on, connect, close, disconnect, power off, per the plugin options), then
+    /// the darks (see DarksBuilder). So no safety wait or dawn
     /// wait holds the darks up. Any SkyShare Darks container elsewhere then skips, so
     /// darks are taken once. Loading an imaging plan later in the same NINA session puts
     /// the original containers back.
@@ -48,6 +50,7 @@ namespace SkyShare.Planner.Sequencer {
         private readonly ISwitchMediator switches;
         private readonly IFlatDeviceMediator flat;
         private string? builtForPlan;
+        private IReadOnlyList<FlatPanelAction> panelSteps = Array.Empty<FlatPanelAction>();
         /// <summary>The template's own items, set aside while a calibration plan is loaded.</summary>
         private List<ISequenceItem>? setAside;
 
@@ -86,6 +89,13 @@ namespace SkyShare.Planner.Sequencer {
                             setAside = Items.ToList();
                             foreach (var item in setAside) Remove(item);
                         }
+                        // Flat panel steps first, each its own instruction so the sequencer shows them.
+                        panelSteps = FlatPanelPrep.Steps(SkyShareOptions.Get(profileService));
+                        foreach (var a in panelSteps) {
+                            var step = FlatPanelStep.Generated(profileService, switches, flat, a);
+                            SequenceTree.ApplyNinaMetadata(step);
+                            Add(step);
+                        }
                         var created = new List<(int, TakeManyExposures)>();
                         foreach (var item in builder.Build(plan.Darks, created)) Add(item);
                         PlanStore.SetDarks(created);
@@ -101,6 +111,7 @@ namespace SkyShare.Planner.Sequencer {
             builtForPlan = key;
             Mode = calibration
                 ? "Calibration night: " + (plan.Darks.Sets.Count > 0 ? DarkPlanner.Describe(plan.Darks) : "no darks in the plan")
+                  + "; flat panel: " + string.Join(", ", panelSteps.Select(FlatPanelPrep.Short))
                 : "Imaging night: runs the containers inside";
             if (calibration)
                 StatusReporter.Report("calibration_night", $"calibration night: {Mode}");
@@ -119,19 +130,9 @@ namespace SkyShare.Planner.Sequencer {
                 Mode = "No plan loaded: runs the containers inside";
             } else {
                 await EnsureBuilt();
-                if (PlanStore.IsCalibrationNight) {
+                // The flat panel steps are the first instructions inside (FlatPanelStep).
+                if (PlanStore.IsCalibrationNight)
                     StatusReporter.Report("calibration_started", Mode);
-                    // The panel is normally off and disconnected here: power up, connect, close (plugin options).
-                    try {
-                        await FlatPanelPrep.Run(switches, flat, SkyShareOptions.Get(profileService), progress, token);
-                    } catch (OperationCanceledException) {
-                        throw;
-                    } catch (Exception e) {
-                        var msg = $"calibration stopped before the darks: {e.Message}";
-                        StatusReporter.Error("calibration_cover_failed", msg);
-                        throw new SequenceEntityFailedException(msg);
-                    }
-                }
             }
             await base.Execute(progress, token);
             if (PlanStore.Plan is not null && PlanStore.IsCalibrationNight)

@@ -28,7 +28,7 @@ namespace SkyShare.Planner.Core {
             }
             if (imaged.Count == 0) lines.Add("WARNING: nothing would be imaged with this plan.");
             if (fill != null)
-                lines.Add(fill.Skipped ? $"Fill ({fill.Name}): WARNING: skipped, {fill.SkippedReason}"
+                lines.Add(!fill.Runs ? $"Fill ({fill.Name}): WARNING: skipped, {fill.SkippedReason}"
                                        : $"Fill: {fill.Name} {FillEstimator.Describe(fill)}");
             lines.Add(Footer);
             return Trim(lines);

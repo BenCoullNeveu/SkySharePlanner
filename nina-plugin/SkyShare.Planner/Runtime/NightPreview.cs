@@ -36,7 +36,7 @@ namespace SkyShare.Planner.Runtime {
                 string? imageName = null;
                 if (plan.Targets.Count > 0) {
                     try {
-                        png = await Task.Run(() => NightChart.RenderPng(plan, est, site, settings.MinAltitude, fill: fill));
+                        png = await Task.Run(() => NightChart.RenderPng(plan, est, site, settings.MinAltitude, fill: fill, settings: settings));
                         var imagePath = Path.ChangeExtension(planPath, null) + ".night.png"; // x.plan.json -> x.plan.night.png
                         await File.WriteAllBytesAsync(imagePath, png);
                         imageName = Path.GetFileName(imagePath);
@@ -66,7 +66,8 @@ namespace SkyShare.Planner.Runtime {
                 StatusReporter.ReportWithImages("night_estimate", summary, markdown, files, new {
                     image = imageName,
                     dusk = est.Dusk, dawn = est.Dawn, imaging_start = est.ImagingStart, finish = est.Finish,
-                    fill = fill is null ? null : new { mode = fill.Mode, start = fill.Start, end = fill.End, skipped = fill.SkippedReason },
+                    fill = fill is null ? null : new { mode = fill.Mode, start = fill.Start, end = fill.End, skipped = fill.SkippedReason,
+                                                        gaps = fill.Gaps.Select(g => new { before = g.BeforeTarget, start = g.Start, end = g.End }) },
                     targets = est.Targets.Select(t => new {
                         name = t.Name, skipped = t.Skipped, outcome = t.Outcome,
                         start = t.ImagingStart, end = t.End, frames = t.FrameCount,

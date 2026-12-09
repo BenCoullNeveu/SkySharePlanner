@@ -149,9 +149,11 @@ Night template (saved once; replaces TemplateSequence.json)
 │       └─ SkyShareAstro Session       ← NEW, holds the body of the night (see below)
 │           ├─ When Safe               (unchanged: safety condition + your triggers)
 │           │   ├─ SkyShare Targets    ← NEW, replaces "TEMPLATE DSO"; leave empty
+│           │   │   ├─ ▶ Wait / fill before NGC 7635   (generated: waits for start / rising, TS fill meanwhile)
 │           │   │   ├─ ▶ NGC 7635      (generated at run time, see below)
+│           │   │   ├─ ▶ Wait / fill before M 31
 │           │   │   └─ ▶ M 31
-│           │   └─ SkyShare Fill       ← NEW, optional: time after the last target (see Fill)
+│           │   └─ SkyShare Fill       ← NEW, optional: time with no client target (see Fill)
 │           │       └─ Target Scheduler (your TS container; runs only when the plan says fill: target_scheduler)
 │           └─ When Unsafe …
 │
@@ -222,7 +224,7 @@ And each flats block:
 |---|---|
 | `name`, `ra`, `dec` | DSO container `Target.TargetName`, `Target.InputCoordinates` (J2000). Center and the altitude condition take them from the container. |
 | `rotation` | `Target.PositionAngle`, used by *Slew, Center and Rotate*. Every target runs it, so a target still gets rotated if an earlier one was clouded out; NINA only moves the rotator when the solved angle is outside *Options → Plate Solving → Rotation tolerance* (about 1° keeps calibration consistent). With a rotator, the flats always move back to the position recorded while imaging (a Target Scheduler fill may have turned the camera in between); without a rotator, only the last target's orientation gets flats. |
-| `start` / `end` | *Wait for Time* / *Loop until Time* (plain clock time). Left out if `null`. |
+| `start` / `end` | *Wait for Time* / *Loop until Time* (plain clock time). Left out if `null`. The *▶ Wait / fill* step before the block also waits for `start` (and for the target to rise), filling the wait with Target Scheduler when the plan's fill is `target_scheduler`. |
 | `exposures[]` | one Smart Exposure per entry: `SwitchFilter.Filter`, `TakeExposure.ExposureTime / Gain / Offset / Binning`, `LoopCondition.Iterations` |
 | `flats.count` | `LoopCondition.Iterations` inside each Trained Flat Exposure |
 | `darks` | see *Darks* below |
@@ -244,7 +246,7 @@ Generated blocks start with `▶ `. Every run deletes and rebuilds them, so the 
 
 When *Load Plan* succeeds it also simulates the night on a clear sky and posts the result: when imaging starts, when each target runs, how many frames and how much exposure time it gets, and why it stops. It's posted with an altitude chart showing every target on one plot: **solid** while the target is being imaged, **dotted** when it isn't, vertical lines where the sequence changes target, twilight shading, the *stop below* altitude, and the Moon (pale dash-dot curve, labelled with its illumination). The Scheduler Preview chart below shows the Moon too.
 
-* **Same rules as the sequence.** Targets run in plan order from astronomical dusk (or from now, if the plan is loaded later). The simulation uses each target's `start`/`end`, *stop below* altitude, `max_frames`, `max_hours`, `next_target_altitude`, cycle mode and dawn, all checked between frames. A target that is already below the altitude limit when its turn comes is **skipped**, just as the real altitude condition skips it, and the preview warns about it (`target_not_reached`), so a missing `start` time shows up before the night begins.
+* **Same rules as the sequence.** Targets run in plan order from astronomical dusk (or from now, if the plan is loaded later). The simulation uses each target's `start`/`end`, *stop below* altitude, `max_frames`, `max_hours`, `next_target_altitude`, cycle mode and dawn, all checked between frames. A target that is still below the altitude limit when its turn comes is **waited for** until it rises, as the *▶ Wait / fill* step does (a Target Scheduler fill uses the wait). It is **skipped** only if it doesn't rise before dawn or its `end`, and the preview warns about it (`target_not_reached`).
 * **Overheads** come from the *Night preview* section of the plugin options: slew/center/rotate per target (3 min), autofocus (4 min, at target start if enabled and then every 60 min), dither + settle (30 s), per-frame download (5 s) and meridian flip (5 min). They only affect the estimate. Set them to match your template's triggers.
 * **Calibration nights** (no targets, only darks): instead of the altitude chart, a **darks timeline**: one row per dark set with a bar wherever it is exposing, over the same twilight shading, with the start, *until* and *done* times, plus frames and exposure time per set. It follows the same rules as the darks containers (fixed sets once, rounds of the repeating sets until `until`, `order`), starts at dusk or now if later, and leaves out cooling and cover time. It matches the bot's `night_chart.darks_chart`. The status event is still `night_estimate`, with `calibration: true`.
 * **Where it goes:** a `night_estimate` status event (with the per-target times as data), `<plan>.night.png` next to the plan in Dropbox, and Discord with the chart attached (Discord Alert's webhook, or `SKYSHARE_DISCORD_WEBHOOK`). The bot can post the same thing with `StatusTailer.image_for(ev)` (see `bot_integration.py`). Use one of the two, or the chart is posted twice.
@@ -296,7 +298,7 @@ Settings that stay the same from one sequence to the next are on NINA's **Option
 | Targets | stop below altitude; autofocus at start; dither every N frames; re-center drift threshold |
 | Night preview | post the preview; with framing; the estimate overheads |
 | Camera | default camera temperature for Set Temperature when the plan sets none (0 °C) |
-| Calibration nights | switch port powering the flat panel; connect flat panel before calibration; disconnect flat panel once closed |
+| Calibration nights | switch port powering the flat panel; connect flat panel before calibration; disconnect and power off once closed |
 
 Only choices that depend on the sequence stay on an instruction: *Stop on failure* on Health Check, and the save folder and framing option on Scheduler Preview.
 
@@ -342,15 +344,29 @@ SkyShare Darks
 In the example, the plugin takes 20 × 300 s and 30 × 60 s first. It then alternates 1 × 600 s and 2 × 120 s until astronomical dawn. If dawn is reached during the fixed sets, the rounds are skipped.
 
 * **Calibration-only nights:** a plan with `"targets": []` and a `darks` section is valid. Put *When Safe* and *When Unsafe* inside a **SkyShareAstro Session** container. On an imaging night it runs them as they are. On a calibration night (no targets), *Load Plan* takes them out of the session container and puts the plan's darks there instead (shown as `▶` blocks), so no safety or dawn wait holds the darks up; any *SkyShare Darks* container elsewhere then skips, so darks are taken once. Loading an imaging plan later in the same NINA session puts *When Safe* and *When Unsafe* back.
-  * The darks run where the session container sits, before the *End* steps. Before them the session container covers the scope with the flat panel, which is normally off and disconnected at that point. Set this up in the plugin options under *Calibration nights*: the switch port that powers the panel (pick it from the connected switch's ports, or leave empty if the panel is always powered), *Connect flat panel before calibration* (power the port on, connect the panel in NINA with retries for 90 s while it starts, close the cover) and *Disconnect flat panel once closed*. If the cover can't be confirmed closed, the darks don't run: the session container fails with `calibration_cover_failed`. A panel without a motorised cover only gets a warning. Your own cover/park steps in *End* still run afterwards.
+  * The darks run where the session container sits, before the *End* steps. Before them the session container covers the scope with the flat panel, which is normally off and disconnected at that point. Each panel step is its own **SkyShare: Flat Panel** instruction (a `▶` block above the darks), so the sequencer shows it running, done or failed, and each step is reported (`flat_panel_power_on`, `flat_panel_connect`, `flat_panel_close`, `flat_panel_disconnect`, `flat_panel_power_off`):
+    1. *Power the flat panel on (port)*
+    2. *Connect the flat panel in NINA* (retries for 90 s while it starts)
+    3. *Close the flat panel cover*
+    4. *Disconnect the flat panel from NINA*
+    5. *Cut power to the flat panel (port)*
+
+    Set this up in the plugin options under *Calibration nights*: the switch port that powers the panel (pick it from the connected switch's ports, or leave empty if the panel is always powered; then steps 1 and 5 are left out), *Connect flat panel before calibration* (steps 1 and 2) and *Disconnect and power off once closed* (steps 4 and 5). If powering on, connecting or closing fails, the rest of the calibration sequence is skipped (`calibration_cover_failed`): darks with the cover open are useless. A failed disconnect or power cut is only a warning and the darks run. A panel without a motorised cover only gets a warning. Your own cover/park steps in *End* still run afterwards. *SkyShare: Flat Panel* can also be added by hand, for example to cut the panel's power at the end of any night.
   * The removed containers are kept in memory only. Don't save the sequence as a template while a calibration plan is loaded.
 * **The camera must be covered.** The plugin doesn't close a cover or park the mount; put your own steps before SkyShare Darks.
 * **Frame counts** in the session manifest come from each Take Exposure's own counter, which doesn't reset between rounds, so repeating sets are counted correctly.
 * Dark frames go through NINA's normal file pattern with image type `DARK`. Outside a target, `$$TARGETNAME$$` is empty.
 
-### Fill (time after the last target)
+### Fill (time with no client target)
 
-A plan's `fill` says what happens once the last target is done, if there is night left. It runs in **SkyShare Fill**: put it in *When Safe* right after *SkyShare Targets*, and put your **Target Scheduler** container inside it (once, in the template).
+A plan's `fill` says what happens while no client target is running: after the last target, and (Target Scheduler only) in the waits before targets. It runs in **SkyShare Fill**: put it in *When Safe* right after *SkyShare Targets*, and put your **Target Scheduler** container inside it (once, in the template).
+
+**Gaps before targets.** SkyShare Targets puts a *▶ Wait / fill before …* step before every target. When it runs, it works out when the target is ready: its `start`, and above the minimum altitude. If it isn't ready yet:
+* with `fill: target_scheduler`, it runs a copy of what's inside SkyShare Fill until **10 min** before the target is ready, if that leaves at least the **minimum time for a Target Scheduler fill**, **1 hour** by default (*Options → Target Scheduler fill*). TS stops at that time, so the client's target starts on time;
+* then it waits for the target. If nothing runs in the wait (no fill, darks/bias, which only run after the targets so the panel isn't closed and reopened mid-night, a window under the minimum, or TS finished early) and the wait is longer than the 10 min buffer, the mount **parks** (guiding stopped). When the target is ready it unparks, slews to the target and restarts guiding, then the target's own Slew and Center runs. Shorter waits just hold position.
+A target that won't rise before dawn or its `end` isn't waited for; it is skipped as before. Gaps typically come from a `start` time, from one target's `end` before the next is up, or from a target that rises late. The night preview draws them as fill bars, and the Target Scheduler fill preview runs TS's own preview from the start of each window. Status events: `gap_fill_started`, `gap_fill_done`, `gap_parked`, `gap_unparked` (and warnings `park_failed`, `unpark_failed`, `guiding_not_resumed`).
+
+**After the targets.** A Target Scheduler fill also needs the minimum time: with less than 1 hour (by default) between the last target and dawn, it doesn't run (`fill_skipped`) and SkyShare Fill parks the mount. With `fill: none` SkyShare Fill parks too. Either way your *End* steps then run as usual (flats at sunrise, …). The night preview shows parked time as a low dotted grey bar ("parked 17:59–18:45", "done 05:04 · parked until dawn") and lists it in the summary.
 
 ```json
 "fill": { "mode": "bias", "until": "astronomical_dawn",
@@ -359,11 +375,11 @@ A plan's `fill` says what happens once the last target is done, if there is nigh
 
 | `mode` | What SkyShare Fill does |
 |---|---|
-| `none` (default) | Nothing. The Target Scheduler inside it does **not** run. |
-| `target_scheduler` | Runs what's inside it (your Target Scheduler container). TS frames never belong to a client: they aren't counted for any plan target and get no SkyStack job. `until` and `sets` don't apply; TS stops by its own rules. |
-| `darks` / `bias` | Stops guiding, parks the mount, closes the flat panel (the same *Calibration nights* options as calibration-only nights), then takes rounds of `sets` until `until`: `count` frames per set per round. Bias uses the camera's shortest exposure (`exposure` is ignored). The Target Scheduler inside is set aside for the night, like *SkyShareAstro Session* does. If the cover can't be confirmed closed, the fill is skipped (`fill_cover_failed`) and the rest of the night runs. |
+| `none` (default) | Nothing; parks the mount. The Target Scheduler inside it does **not** run. |
+| `target_scheduler` | Runs what's inside it (your Target Scheduler container) after the targets, and a copy of it in the gaps before targets (above). TS frames never belong to a client: they aren't counted for any plan target and get no SkyStack job. `until` and `sets` don't apply; TS stops by its own rules (in a gap, at the gap's end). Only runs in a window of at least the minimum fill time (1 h); otherwise the mount parks. |
+| `darks` / `bias` | Stops guiding, parks the mount, closes the flat panel, then disconnects it and cuts its power (the same *Calibration nights* options as calibration-only nights, run inside the fill rather than as separate instructions), then takes rounds of `sets` until `until`: `count` frames per set per round. Bias uses the camera's shortest exposure (`exposure` is ignored). The Target Scheduler inside is set aside for the night, like *SkyShareAstro Session* does. If the cover can't be confirmed closed, the fill is skipped (`fill_cover_failed`) and the rest of the night runs. |
 
-* If the targets run until `until`/dawn, the fill is skipped (`fill_skipped`). A last target that cycles with no `end`, `max_frames` or `max_hours` only stops when it sets, so Load Plan warns that the fill may never start.
+* If the targets run until `until`/dawn, the fill after them is skipped (`fill_skipped`); gaps before targets still run. A last target that cycles with no `end`, `max_frames` or `max_hours` only stops when it sets, so Load Plan warns that the fill may never start.
 * Fill time is not part of any reservation: fill frames don't change the manifest's `outcome`. The manifest has a `fill` section: `mode`, `ran`, and frames per darks/bias set.
 * As with calibration nights, set-aside items are only kept in memory: don't save the sequence as a template while a darks/bias fill plan is loaded.
 * Status events: `fill_started`, `fill_done`, `fill_skipped`, `fill_empty`, `fill_missing` (plan asks for a fill but the sequence has no SkyShare Fill), `fill_cover_failed`, `fill_build_failed`.
@@ -555,12 +571,14 @@ SkySharePlanner/
    └─ SkyShare.Planner/               the NINA plugin (WPF, Windows)
       ├─ SkySharePlannerPlugin.cs     manifest
       ├─ Properties/AssemblyInfo.cs   plugin metadata
+      ├─ Runtime/MountControl.cs      park while nothing runs; unpark, slew, resume guiding
       ├─ Runtime/PlanStore.cs         shared state for the night
       ├─ Runtime/SequenceTree.cs      clone / find / UI-thread helpers
       ├─ Runtime/StatusReporter.cs    status.jsonl + optional webhook
       ├─ Sequencer/LoadPlan.cs        instruction
       ├─ Sequencer/RecordRotation.cs  instruction
       ├─ Sequencer/SkyShareTargets.cs container
+      ├─ Sequencer/GapFill.cs         generated "▶ Wait / fill" step before each target
       ├─ Sequencer/TargetBuilder.cs
       ├─ Sequencer/SkyShareFlats.cs   container
       ├─ Sequencer/SkyShareFill.cs    container (time after the targets: Target Scheduler / darks / bias)

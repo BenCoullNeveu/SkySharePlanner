@@ -68,6 +68,17 @@ namespace SkyShare.Planner.Runtime {
         /// <summary>Center After Drift on every target: re-center beyond this drift (arcminutes).</summary>
         public double CenterDriftThreshold { get => D(5); set => Set(Math.Clamp(value, 0.1, 600)); }
 
+        // ---- fill (plan "fill": target_scheduler) ----------------------------------
+
+        /// <summary>A Target Scheduler fill in a gap stops this long before the next client target is due.</summary>
+        public double GapBufferMinutes { get => D(10); set => Set(Math.Clamp(value, 0, 120)); }
+
+        /// <summary>
+        /// A Target Scheduler fill only runs in a window at least this long (before, between or
+        /// after the client targets, after the buffer). Shorter: no fill, the mount parks and waits.
+        /// </summary>
+        public double MinFillMinutes { get => D(60); set => Set(Math.Clamp(value, 1, 600)); }
+
         // ---- night preview (the overheads only affect the estimate) --------------
 
         public bool SendNightPreview { get => B(true); set => Set(value); }
@@ -105,7 +116,7 @@ namespace SkyShare.Planner.Runtime {
         /// <summary>Before the calibration sequence: power the panel on, connect it in NINA, and close its cover.</summary>
         public bool ConnectFlatPanelForCalibration { get => B(true); set => Set(value); }
 
-        /// <summary>Disconnect the panel in NINA once its cover is closed.</summary>
+        /// <summary>Disconnect the panel in NINA once its cover is closed, then cut its power on the switch port (if set).</summary>
         public bool DisconnectFlatPanelWhenClosed { get => B(true); set => Set(value); }
 
         // ---- updates ----------------------------------------------------------------
@@ -125,7 +136,8 @@ namespace SkyShare.Planner.Runtime {
             MinAltitude, AutofocusAtStart, DitherEvery,
             SlewCenterSeconds: SlewCenterMinutes * 60, AutofocusSeconds: AutofocusMinutes * 60,
             AutofocusEveryMinutes: AutofocusEveryMinutes, DitherSeconds: DitherSeconds,
-            FrameOverheadSeconds: FrameOverheadSeconds, MeridianFlipSeconds: MeridianFlipMinutes * 60);
+            FrameOverheadSeconds: FrameOverheadSeconds, MeridianFlipSeconds: MeridianFlipMinutes * 60,
+            GapBufferMinutes: GapBufferMinutes, MinFillMinutes: MinFillMinutes);
 
         public BuildOptions BuildOptions => new(MinAltitude, AutofocusAtStart, DitherEvery, CenterDriftThreshold);
     }

@@ -26,7 +26,8 @@ namespace SkyShare.Planner.Sequencer {
     /// <summary>
     /// Put this where TEMPLATE DSO used to be (inside "When Safe"). When Load Plan
     /// runs (or, failing that, when this container starts), it generates one target
-    /// block per plan target, in plan order (see
+    /// block per plan target, in plan order, each after a "▶ Wait / fill" step (see GapFill)
+    /// (see
     /// TargetBuilder for what a block contains), then runs them like a normal
     /// Sequential Instruction Set. Nothing needs to go inside it.
     ///
@@ -43,6 +44,9 @@ namespace SkyShare.Planner.Sequencer {
     [JsonObject(MemberSerialization.OptIn)]
     public class SkyShareTargets : SequentialContainer {
         private readonly TargetBuilder builder;
+        private readonly IProfileService profileService;
+        private readonly INighttimeCalculator nighttime;
+        private readonly MountControl mount;
         private string? builtForPlan; // plan path + load time we last built from
 
         [ImportingConstructor]
@@ -59,12 +63,17 @@ namespace SkyShare.Planner.Sequencer {
                 filterWheelMediator, guiderMediator, domeMediator, domeFollower, plateSolverFactory,
                 windowServiceFactory, imageHistoryVM, cameraMediator, focuserMediator, autoFocusVMFactory,
                 imageSaveMediator, nighttimeCalculator, framingAssistantVM, applicationMediator, planetariumFactory,
-                applicationStatusMediator)) {
+                applicationStatusMediator), profileService, nighttimeCalculator,
+                new MountControl(telescopeMediator, guiderMediator)) {
             FrameCounter.Attach(imageSaveMediator); // counts saved light frames per target
         }
 
-        private SkyShareTargets(TargetBuilder builder) : base() {
+        private SkyShareTargets(TargetBuilder builder, IProfileService profileService, INighttimeCalculator nighttime,
+                                MountControl mount) : base() {
             this.builder = builder;
+            this.profileService = profileService;
+            this.nighttime = nighttime;
+            this.mount = mount;
         }
 
         /// <summary>
@@ -85,6 +94,10 @@ namespace SkyShare.Planner.Sequencer {
                     for (int i = 0; i < plan.Targets.Count; i++) {
                         var next = i + 1 < plan.Targets.Count ? plan.Targets[i + 1] : null;
                         var block = builder.Build(plan.Targets[i], next, PlanStore.Options);
+                        // Waits for the target to be ready (start / rising): TS fill, or parked.
+                        var gap = new GapFill(profileService, nighttime, mount, i, plan.Targets[i].Name);
+                        Add(gap);
+                        SequenceTree.ApplyNinaMetadata(gap);
                         Add(block);
                         PlanStore.RegisterTargetBlock(block, i);
                     }
@@ -109,7 +122,7 @@ namespace SkyShare.Planner.Sequencer {
         }
 
         public override object Clone() {
-            var clone = new SkyShareTargets(builder) {
+            var clone = new SkyShareTargets(builder, profileService, nighttime, mount) {
                 Items = new ObservableCollection<ISequenceItem>(Items.Select(i => (ISequenceItem)i.Clone())),
                 Conditions = new ObservableCollection<ISequenceCondition>(Conditions.Select(c => (ISequenceCondition)c.Clone())),
                 Triggers = new ObservableCollection<ISequenceTrigger>(Triggers.Select(t => (ISequenceTrigger)t.Clone())),

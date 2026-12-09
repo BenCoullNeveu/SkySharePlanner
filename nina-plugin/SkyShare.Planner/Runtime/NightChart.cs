@@ -28,12 +28,14 @@ namespace SkyShare.Planner.Runtime {
 
         /// <summary>The SkyShare plan preview chart.</summary>
         public static byte[] RenderPng(NightPlan plan, NightEstimate est, Site site, double minAltitude, TimeZoneInfo? zone = null,
-                                       FillEstimate? fill = null) =>
-            RenderPng(ChartModels.FromEstimate(plan, est, minAltitude, fill), site, zone);
+                                       FillEstimate? fill = null, EstimateSettings? settings = null) =>
+            RenderPng(ChartModels.FromEstimate(plan, est, minAltitude, fill, settings), site, zone);
 
         /// <summary>The fill's flat bar sits at this altitude (it has no altitude curve of its own).</summary>
         private const double FillAltitude = 12;
         private const string FillColor = "#B0BEC5", FillTsColor = "#9FA8DA";
+        private const double ParkedAltitude = 2.5;
+        private const string ParkedColor = "#8a8f9c";
 
         /// <summary>Renders on a private STA thread (WPF drawing needs one); safe to call from anywhere.</summary>
         public static byte[] RenderPng(ChartModel model, Site site, TimeZoneInfo? zone = null) {
@@ -56,6 +58,8 @@ namespace SkyShare.Planner.Runtime {
             var fill = m.Fill;
             var fillColor = fill?.Name.Contains("Target Scheduler") == true ? FillTsColor : FillColor;
             var to = (fill is { Skipped: false } && fill.End > est.Sunrise ? fill.End : est.Sunrise).AddMinutes(30);
+            var firstGap = fill?.Gaps.Select(g => g.Start).DefaultIfEmpty(from).Min() ?? from;
+            if (firstGap < from) from = firstGap.AddMinutes(-15);
             var rows = Math.Min(series.Count, MaxLegendRows + 1) + (fill is null ? 0 : 1);
             var H = (int)(T + PlotH + 34 + rows * 18 + 12);
             double plotW = W - L - R, plotH = PlotH;
@@ -123,33 +127,61 @@ namespace SkyShare.Planner.Runtime {
                     }
                 }
 
+                var dim = Brush("#16181f").Clone(); dim.Opacity = 0.55; dim.Freeze();
+                foreach (var d in m.Dimmed ?? Array.Empty<ChartSegment>())
+                    dc.DrawRectangle(dim, null, new Rect(X(d.Start), T, Math.Max(0, X(d.End) - X(d.Start)), plotH));
                 if (m.Marker is { } mk) {
                     // Before the marker the night belongs to the SkyShare targets, not TS: dim it.
-                    var dim = Brush("#16181f").Clone(); dim.Opacity = 0.55; dim.Freeze();
-                    dc.DrawRectangle(dim, null, new Rect(L, T, Math.Max(0, X(mk.Time) - L), plotH));
+                    if (m.Dimmed is null) dc.DrawRectangle(dim, null, new Rect(L, T, Math.Max(0, X(mk.Time) - L), plotH));
                     var pen = new Pen(Brush(FillTsColor), 1.2) { DashStyle = new DashStyle(new double[] { 6, 4 }, 0) };
                     dc.DrawLine(pen, new Point(X(mk.Time), T - 4), new Point(X(mk.Time), T + plotH));
                     Text(dc, mk.Label, Math.Max(L + 2, X(mk.Time) - 4 - Measure(mk.Label, 11, false)), T + plotH - 36, 11, FillTsColor);
                 }
 
-                // Fill: a flat bar after the targets, thin while parking / closing the panel.
+                // Fill: a flat bar after the targets, thin while parking / closing the panel,
+                // and one per gap before a target (Target Scheduler while the sequence waits).
+                var endFill = fill is { Skipped: false } && fill.End > fill.Start;
                 if (fill is { Skipped: false }) {
                     var y = Y(FillAltitude);
                     var brush = Brush(fillColor);
                     var thin = new Pen(brush, 1.6) { DashStyle = new DashStyle(new double[] { 1, 2.5 }, 0), DashCap = PenLineCap.Round };
                     var thick = new Pen(brush, 6) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-                    var framesFrom = fill.FramesStart ?? fill.Start;
-                    if (framesFrom > fill.Start) dc.DrawLine(thin, new Point(X(fill.Start), y), new Point(X(framesFrom), y));
-                    if (fill.End > framesFrom) dc.DrawLine(thick, new Point(X(framesFrom), y), new Point(X(fill.End), y));
                     var label = fill.Name.Replace("Fill: ", "fill: ");
-                    Text(dc, label, Math.Min(X(framesFrom) + 4, W - R - Measure(label, 11, false)), y - 18, 11, fillColor);
+                    foreach (var g in fill.Gaps) {
+                        dc.DrawLine(thick, new Point(X(g.Start), y), new Point(X(g.End), y));
+                        Text(dc, label, Math.Min(X(g.Start) + 4, W - R - Measure(label, 11, false)), y - 18, 11, fillColor);
+                    }
+                    if (endFill) {
+                        var framesFrom = fill.FramesStart ?? fill.Start;
+                        if (framesFrom > fill.Start) dc.DrawLine(thin, new Point(X(fill.Start), y), new Point(X(framesFrom), y));
+                        if (fill.End > framesFrom) dc.DrawLine(thick, new Point(X(framesFrom), y), new Point(X(fill.End), y));
+                        Text(dc, label, Math.Min(X(framesFrom) + 4, W - R - Measure(label, 11, false)), y - 18, 11, fillColor);
+                    }
+                }
+
+                // Parked with nothing to run: a low dotted grey bar. After the targets the
+                // "done" label says it ("done 05:07 · parked until dawn").
+                var parkedAfter = m.Finish is not null && m.Parked.Any(p => p.End == m.Window.Dawn);
+                if (m.Parked.Count > 0) {
+                    var y = Y(ParkedAltitude);
+                    var pen = new Pen(Brush(ParkedColor), 2.2) { DashStyle = new DashStyle(new double[] { 0.5, 2.5 }, 0), DashCap = PenLineCap.Round };
+                    foreach (var p in m.Parked) {
+                        dc.DrawLine(pen, new Point(X(p.Start), y), new Point(X(p.End), y));
+                        if (parkedAfter && p.End == m.Window.Dawn) continue;
+                        var label = $"parked {p.Start:HH:mm}–{p.End:HH:mm}";
+                        if (X(p.End) - X(p.Start) > Measure(label, 11, false) + 8)
+                            Text(dc, label, X(p.Start) + 4, y - 16, 11, ParkedColor);
+                        else if (X(p.End) - X(p.Start) > Measure("parked", 11, false) + 8)
+                            Text(dc, "parked", X(p.Start) + 4, y - 16, 11, ParkedColor);
+                    }
                 }
 
                 // Vertical lines where the sequence switches target.
                 var change = new Pen(Brush("#c8ccd8"), 1) { DashStyle = new DashStyle(new double[] { 4, 3 }, 0) };
                 var starts = series.SelectMany((sr, i) => sr.Imaging.Select(g => (g.Start, i))).ToList();
                 const int FillIndex = -1;
-                if (fill is { Skipped: false }) starts.Add((fill.Start, FillIndex));
+                if (fill is { Skipped: false }) starts.AddRange(fill.Gaps.Select(g => (g.Start, FillIndex)));
+                if (endFill) starts.Add((fill!.Start, FillIndex));
                 starts = starts.OrderBy(x => x.Start).ToList();
                 var rowEnds = new double[4];   // labels go in the first row they don't overlap
                 var seen = new HashSet<int>();
@@ -167,7 +199,8 @@ namespace SkyShare.Planner.Runtime {
                 }
                 if (m.Finish is { } fin) {
                     dc.DrawLine(change, new Point(X(fin), T - 4), new Point(X(fin), T + plotH));
-                    Text(dc, fill is { Skipped: false } ? $"targets done {fin:HH:mm}" : $"done {fin:HH:mm}", X(fin) + 4, T + plotH - 36, 11, "#c8ccd8");
+                    Text(dc, (endFill ? $"targets done {fin:HH:mm}" : $"done {fin:HH:mm}") + (parkedAfter ? " · parked until dawn" : ""),
+                         X(fin) + 4, T + plotH - 36, 11, "#c8ccd8");
                 }
 
                 // Title.
@@ -204,7 +237,7 @@ namespace SkyShare.Planner.Runtime {
                     var y = ly + (rows - 1) * 18;
                     dc.DrawRectangle(Brush(fillColor), null, new Rect(L, y + 4, 18, 8));
                     Text(dc, Fit($"F. {fill.Name}", 13, descX - L - 34), L + 26, y, 13, "#e8eaf0", bold: true);
-                    Text(dc, Fit(fill.Legend, 13, W - R - descX), descX, y, 13, fill.Skipped ? "#E57373" : "#c8ccd8");
+                    Text(dc, Fit(fill.Legend, 13, W - R - descX), descX, y, 13, fill.Legend.StartsWith("skipped") ? "#E57373" : "#c8ccd8");
                 }
             }
 

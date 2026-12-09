@@ -88,6 +88,21 @@
       its Mode text shows in the NINA log and Discord rather than in the view.
     -->
 
+    <DataTemplate DataType="{x:Type local:FlatPanelStep}">
+        <nina:SequenceBlockView>
+            <nina:SequenceBlockView.SequenceItemContent>
+                <StackPanel Orientation="Vertical">
+                    <StackPanel Orientation="Horizontal">
+                        <ComboBox MinWidth="110" VerticalAlignment="Center"
+                                  ItemsSource="{Binding Actions}" SelectedItem="{Binding Action}" />
+                        <TextBlock Margin="12,0,0,0" VerticalAlignment="Center" Text="{Binding Title}" />
+                    </StackPanel>
+                    <TextBlock Margin="0,4,0,0" Opacity="0.7" TextWrapping="Wrap" Text="{Binding LastResult}" />
+                </StackPanel>
+            </nina:SequenceBlockView.SequenceItemContent>
+        </nina:SequenceBlockView>
+    </DataTemplate>
+
     <DataTemplate DataType="{x:Type local:SetTemperature}">
         <nina:SequenceBlockView>
             <nina:SequenceBlockView.SequenceItemContent>
@@ -288,7 +303,7 @@
             <!-- ===== calibration nights ===== -->
             <TextBlock Style="{StaticResource Head}" Text="Calibration nights (SkyShareAstro Session)" />
             <TextBlock Opacity="0.7" Margin="0,0,0,4" TextWrapping="Wrap"
-                       Text="Before the calibration sequence the flat panel is normally off and disconnected. The session container can power it up, connect it, close its cover, then take the darks." />
+                       Text="Before the calibration sequence the flat panel is normally off and disconnected. The session container starts the calibration sequence with one instruction per step: power the panel on, connect it, close its cover, disconnect it and cut its power, then the darks." />
             <StackPanel Style="{StaticResource Row}">
                 <TextBlock Style="{StaticResource Lbl}" Text="Switch port powering the flat panel" />
                 <ComboBox Width="220" IsEditable="True" VerticalAlignment="Center"
@@ -303,8 +318,9 @@
                           ToolTip="Power the port on, connect the panel in N.I.N.A. and close its cover before the darks." />
             </StackPanel>
             <StackPanel Style="{StaticResource Row}">
-                <TextBlock Style="{StaticResource Lbl}" Text="Disconnect flat panel once closed" />
-                <CheckBox VerticalAlignment="Center" IsChecked="{Binding Settings.DisconnectFlatPanelWhenClosed}" />
+                <TextBlock Style="{StaticResource Lbl}" Text="Disconnect and power off once closed" />
+                <CheckBox VerticalAlignment="Center" IsChecked="{Binding Settings.DisconnectFlatPanelWhenClosed}"
+                          ToolTip="After the cover is closed: disconnect the panel in N.I.N.A., then cut power on its switch port (if one is set)." />
             </StackPanel>
 
             <!-- ===== targets ===== -->
@@ -327,6 +343,21 @@
                 <TextBlock Style="{StaticResource Lbl}" Text="Re-center after drifting more than" />
                 <TextBox Width="60" VerticalAlignment="Center" Text="{Binding Settings.CenterDriftThreshold}" />
                 <TextBlock Style="{StaticResource Unit}" Text="arcmin" />
+            </StackPanel>
+
+            <!-- ===== fill ===== -->
+            <TextBlock Style="{StaticResource Head}" Text="Target Scheduler fill (time with no client target)" />
+            <StackPanel Style="{StaticResource Row}">
+                <TextBlock Style="{StaticResource Lbl}" Text="Stop the fill before a target by" />
+                <TextBox Width="60" VerticalAlignment="Center" Text="{Binding Settings.GapBufferMinutes}"
+                         ToolTip="When the plan's fill is Target Scheduler, TS also runs while the sequence waits for a client target (its start time, or rising above the minimum altitude). It stops this long before the target is due." />
+                <TextBlock Style="{StaticResource Unit}" Text="min" />
+            </StackPanel>
+            <StackPanel Style="{StaticResource Row}">
+                <TextBlock Style="{StaticResource Lbl}" Text="Minimum time for a Target Scheduler fill" />
+                <TextBox Width="60" VerticalAlignment="Center" Text="{Binding Settings.MinFillMinutes}"
+                         ToolTip="TS only runs in a window at least this long: before, between or after the client targets (after the buffer before a target). Shorter windows get no fill: the mount parks and waits for the next target, or for sunrise." />
+                <TextBlock Style="{StaticResource Unit}" Text="min" />
             </StackPanel>
 
             <!-- ===== night preview ===== -->

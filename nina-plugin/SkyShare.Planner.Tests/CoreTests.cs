@@ -521,13 +521,26 @@ namespace SkyShare.Planner.Tests {
         }
 
         [Test]
-        public void Target_below_the_limit_when_its_turn_comes_is_skipped() {
-            // RA 12h is far below the horizon on a November evening
+        public void Target_below_the_limit_waits_for_it_to_rise() {
+            // RA 12h is far below the horizon on a November evening and rises after midnight
             var low = new PlanTarget { Name = "Low", Ra = "12:00:00", Dec = "+10:00:00" };
             low.Exposures.Add(new PlanExposure { Filter = "L", Exposure = 60, Count = 5 });
-            var t = Run(Plan(low)).Targets.Single();
+            var n = Run(Plan(low));
+            var t = n.Targets.Single();
+            Assert.That(t.Skipped, Is.False);
+            Assert.That(t.ReachedAt, Is.EqualTo(n.ImagingStart));
+            Assert.That(t.ArriveTime, Is.GreaterThan(n.ImagingStart.AddHours(3)));
+            var alt = NightEstimator.Altitude(12, 10, Site, Zone, t.ArriveTime!.Value);
+            Assert.That(alt, Is.InRange(20, 21));
+        }
+
+        [Test]
+        public void Target_that_never_rises_in_time_is_skipped() {
+            var south = new PlanTarget { Name = "South", Ra = "12:00:00", Dec = "-60:00:00" };
+            south.Exposures.Add(new PlanExposure { Filter = "L", Exposure = 60, Count = 5 });
+            var t = Run(Plan(south)).Targets.Single();
             Assert.That(t.Skipped, Is.True);
-            Assert.That(t.Outcome, Does.Contain("below 20°"));
+            Assert.That(t.Outcome, Does.Contain("not above 20°"));
         }
 
         [Test]
@@ -1032,6 +1045,84 @@ namespace SkyShare.Planner.Tests {
 
         [Test]
         public void No_fill_gives_no_estimate() => Assert.That(Run(Plan(FillPlanner.None)).Fill, Is.Null);
+
+        private static NightPlan TwoClients(string mode, string firstStart = "21:00") => new() {
+            SchemaVersion = 1, Night = "2026-11-19", Fill = { Mode = mode },
+            Targets = {
+                new PlanTarget { Name = "M 31 for A", Ra = "00:42:44", Dec = "+41:16:09", Start = firstStart, End = "23:00",
+                                 Exposures = { new PlanExposure { Filter = "L", Exposure = 120, Count = 200 } } },
+                // rises after midnight: the sequence waits for it
+                new PlanTarget { Name = "Low for B", Ra = "12:00:00", Dec = "+10:00:00",
+                                 Exposures = { new PlanExposure { Filter = "L", Exposure = 120, Count = 10 } } },
+            },
+        };
+
+        [Test]
+        public void Target_scheduler_fills_the_waits_before_targets_with_a_buffer() {
+            var (est, fill) = Run(TwoClients(FillPlanner.TargetScheduler));
+            Assert.That(fill!.Gaps, Has.Count.EqualTo(2));
+            var g0 = fill.Gaps[0];
+            Assert.That(g0.Start, Is.EqualTo(est.Dusk));
+            Assert.That(g0.End, Is.EqualTo(new DateTime(2026, 11, 19, 20, 50, 0)));        // 21:00 start - 10 min
+            var g1 = fill.Gaps[1];
+            Assert.That(g1.TargetIndex, Is.EqualTo(1));
+            Assert.That(g1.Start, Is.EqualTo(est.Targets[0].End));                           // first target done (its end, 23:00)
+            Assert.That(g1.End, Is.EqualTo(est.Targets[1].ArriveTime!.Value.AddMinutes(-10))); // B rises
+            Assert.That(fill.Windows, Has.Count.EqualTo(3));
+            Assert.That(fill.Runs, Is.True);
+            Assert.That(FillEstimator.Describe(fill), Does.Contain("20:50"));
+        }
+
+        [Test]
+        public void Waits_under_the_minimum_are_not_filled_and_the_mount_parks() {
+            // dusk is ~18:00; a start at 19:00 leaves ~50 min after the buffer, under the 60 min minimum
+            var (est, fill) = Run(TwoClients(FillPlanner.TargetScheduler, firstStart: "19:00"));
+            Assert.That(est.Dusk, Is.LessThan(new DateTime(2026, 11, 19, 18, 10, 0)));
+            Assert.That(Fast.MinFillMinutes, Is.EqualTo(60));
+            Assert.That(fill!.Gaps.Select(g => g.TargetIndex), Is.EqualTo(new[] { 1 }));
+            var parked = FillEstimator.Parked(est, fill, Fast);
+            Assert.That(parked.Select(g => g.TargetIndex), Does.Contain(0));
+            var p0 = parked.First(g => g.TargetIndex == 0);
+            Assert.That(p0.Start, Is.EqualTo(est.Dusk));
+            Assert.That(p0.End, Is.EqualTo(est.Targets[0].ArriveTime));
+        }
+
+        private static NightPlan Late(string mode, string end) => new() {
+            SchemaVersion = 1, Night = "2026-11-19", Fill = { Mode = mode },
+            Targets = { new PlanTarget { Name = "High for A", Ra = "06:00:00", Dec = "+60:00:00", Cycle = true, End = end,
+                                         Exposures = { new PlanExposure { Filter = "L", Exposure = 120, Count = 5 } } } },
+        };
+
+        [Test]
+        public void Target_scheduler_after_the_targets_needs_the_minimum_or_the_mount_parks_until_dawn() {
+            var (est, fill) = Run(Late(FillPlanner.TargetScheduler, "04:50"));
+            Assert.That((est.Dawn - est.Handover).TotalMinutes, Is.LessThan(60).And.GreaterThan(0));
+            Assert.That(fill!.Skipped, Is.True);
+            Assert.That(fill.Runs, Is.False);
+            Assert.That(fill.SkippedReason, Does.Contain("60 min minimum"));
+            var parked = FillEstimator.Parked(est, fill, Fast);
+            Assert.That(parked.Single().TargetIndex, Is.EqualTo(-1));
+            Assert.That(parked.Single().End, Is.EqualTo(est.Dawn));
+
+            var (_, longer) = Run(Late(FillPlanner.TargetScheduler, "03:00"));
+            Assert.That(longer!.Skipped, Is.False);
+            Assert.That(FillEstimator.Parked(est, longer, Fast).Where(g => g.TargetIndex < 0), Is.Empty);
+        }
+
+        [Test]
+        public void No_fill_parks_after_the_targets_and_in_long_waits_only() {
+            var (est, _) = Run(TwoClients(FillPlanner.None, firstStart: "18:05"));
+            var parked = FillEstimator.Parked(est, null, Fast);
+            Assert.That(parked.Select(g => g.TargetIndex), Is.EqualTo(new[] { 1, -1 })); // 18:05 is a short wait: no park
+            Assert.That(FillEstimator.ParksFor(est.Dusk, est.Dusk.AddMinutes(8), Fast), Is.False);
+            Assert.That(FillEstimator.ParksFor(est.Dusk, est.Dusk.AddMinutes(30), Fast), Is.True);
+        }
+
+        [Test]
+        public void Darks_and_bias_never_fill_gaps() {
+            var (_, fill) = Run(TwoClients(FillPlanner.Darks));
+            Assert.That(fill?.Gaps ?? Array.Empty<FillGap>(), Is.Empty);
+        }
 
         [Test]
         public void Darks_fill_starts_after_the_targets_and_the_park_time_and_runs_until_dawn() {

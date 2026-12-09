@@ -24,15 +24,18 @@ namespace SkyShare.Planner.Core {
         double FrameOverheadSeconds = 5,    // download + save per frame
         double FilterChangeSeconds = 10,
         double MeridianFlipSeconds = 300,
-        double ParkCoverSeconds = 180);     // fill darks/bias: stop guiding, park, close the flat panel
+        double ParkCoverSeconds = 180,      // fill darks/bias: stop guiding, park, close the flat panel
+        double GapBufferMinutes = 10,       // a Target Scheduler fill in a gap stops this long before the next target
+        double MinFillMinutes = 60);        // a Target Scheduler fill needs a window this long (before, between or after the targets); otherwise the mount parks
 
     /// <summary>Planned frames for one exposure line of a target.</summary>
     public sealed record FrameEstimate(string Filter, double Exposure, int Frames);
 
     /// <summary>
-    /// One target's estimated run. Skipped targets have no times. ArriveTime is when
-    /// the sequence reaches the target (after any Wait for Time); ImagingStart is the
-    /// first exposure, after slew/center/autofocus.
+    /// One target's estimated run. Skipped targets have no imaging times. ReachedAt is when
+    /// the sequence gets to the target; ArriveTime is when it is ready to go, after waiting
+    /// for its "start" and for it to rise above the minimum altitude (the fill runs in that
+    /// wait); ImagingStart is the first exposure, after slew/center/autofocus.
     /// </summary>
     public sealed record TargetEstimate(
         string Name,
@@ -45,6 +48,8 @@ namespace SkyShare.Planner.Core {
         MoonInfo? Moon = null) {
         public double IntegrationSeconds => Frames.Sum(f => f.Frames * f.Exposure);
         public int FrameCount => Frames.Sum(f => f.Frames);
+        /// <summary>When the sequence got to this target, before any wait.</summary>
+        public DateTime? ReachedAt { get; init; }
     }
 
     /// <summary>
@@ -87,9 +92,10 @@ namespace SkyShare.Planner.Core {
     /// wait for "start", slew/center/rotate, optional autofocus, then exposures until
     /// any stop condition holds — altitude below the minimum, "end", max_frames,
     /// max_hours, the next target rising above next_target_altitude, or dawn. Like
-    /// the real conditions, these are checked between frames, and a target that is
-    /// already below the minimum altitude when its turn comes is skipped (the
-    /// altitude condition does not wait for it to rise).
+    /// the real conditions, these are checked between frames. A target that is below
+    /// the minimum altitude when its turn comes waits for it to rise (SkyShare Targets'
+    /// wait / fill step does the same); it is skipped only if it doesn't rise before
+    /// dawn or its "end".
     ///
     /// Positions use J2000 coordinates without precession and a low-precision sun:
     /// good to a few minutes of time, which is plenty for a plan preview.
@@ -132,18 +138,23 @@ namespace SkyShare.Planner.Core {
             if (next != null) { Sexagesimal.TryParseRaHours(next.Ra, out nextRa); Sexagesimal.TryParseDecDegrees(next.Dec, out nextDec); }
             DateTime? endClock = tg.End is { } e ? ClockInNight(night, e) : null;
 
+            var reached = t;
             if (tg.Start is { } st) {
                 var startClock = ClockInNight(night, st);
                 if (startClock > t) t = startClock;
             }
-            if (t >= dawn) return Skip(tg, "night is over before its turn");
-            if (endClock is { } ec0 && t >= ec0) return Skip(tg, $"its end time {ec0:HH:mm} has passed before its turn");
-            var arrive = t;
+            if (t >= dawn) return Skip(tg, "night is over before its turn") with { ReachedAt = reached };
+            if (endClock is { } ec0 && t >= ec0) return Skip(tg, $"its end time {ec0:HH:mm} has passed before its turn") with { ReachedAt = reached };
 
-            // The altitude condition is checked when EXPOSURES starts: below the limit = skipped.
-            var altNow = Altitude(raH, decD, site, zone, t);
-            if (altNow < s.MinAltitude)
-                return Skip(tg, $"at {altNow:0}° when its turn comes at {t:HH:mm} (below {s.MinAltitude:0}°)", arrive);
+            // Below the limit: wait for it to rise (the fill uses the wait), unless it won't before dawn / "end".
+            var limit = endClock is { } ec1 && ec1 < dawn ? ec1 : dawn;
+            if (RiseTime(raH, decD, site, zone, t, limit, s.MinAltitude) is not { } ready) {
+                var altNow = Altitude(raH, decD, site, zone, t);
+                return Skip(tg, $"at {altNow:0}° at {t:HH:mm} and not above {s.MinAltitude:0}° before " +
+                                (limit == dawn ? $"dawn {dawn:HH:mm}" : $"its end time {limit:HH:mm}"), t) with { ReachedAt = reached };
+            }
+            t = ready;
+            var arrive = t;
 
             t = t.AddSeconds(s.SlewCenterSeconds);
             if (s.AutofocusAtStart) t = t.AddSeconds(s.AutofocusSeconds);
@@ -208,9 +219,21 @@ namespace SkyShare.Planner.Core {
 
             t = tLocal;
             var frames = tg.Exposures.Select((x, i) => new FrameEstimate(x.Filter, x.Exposure, counts[i])).ToList();
-            if (total == 0) return Skip(tg, $"stopped before the first frame: {outcome}", arrive);
+            if (total == 0) return Skip(tg, $"stopped before the first frame: {outcome}", arrive) with { ReachedAt = reached };
             return new TargetEstimate(tg.Name, arrive, imagingStart, t, frames, outcome, false,
-                                      MoonDuring(raH, decD, site, imagingStart, t, zone));
+                                      MoonDuring(raH, decD, site, imagingStart, t, zone)) { ReachedAt = reached };
+        }
+
+        /// <summary>
+        /// The first time from `from` (to the minute) the target is at or above minAltitude;
+        /// null if that doesn't happen before `limit`. Used by the estimate and by the
+        /// wait / fill step before each target, so both agree.
+        /// </summary>
+        public static DateTime? RiseTime(double raH, double decD, Site site, TimeZoneInfo zone,
+                                         DateTime from, DateTime limit, double minAltitude) {
+            for (var t = from; t < limit; t = t.AddMinutes(1))
+                if (Altitude(raH, decD, site, zone, t) >= minAltitude) return t;
+            return null;
         }
 
         private static TargetEstimate Skip(PlanTarget tg, string why, DateTime? arrive = null) =>
