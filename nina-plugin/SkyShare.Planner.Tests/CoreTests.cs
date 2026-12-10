@@ -1189,4 +1189,47 @@ namespace SkyShare.Planner.Tests {
             Assert.That(NightSummary.Markdown(p, est, Fast, fill), Does.Contain("Fill: **darks**"));
         }
     }
+
+    public class SessionProgressTests {
+        private static SessionProgress Sample() {
+            var p = new SessionProgress { Plan = "2026-12-09_Chris.plan.json", Night = "2026-12-09", SavedUtc = new DateTime(2026, 12, 10, 6, 29, 0, DateTimeKind.Utc) };
+            p.Targets["StDr 36 for Chris"] = new TargetProgress {
+                Lights = new Dictionary<string, int> { ["H"] = 120, ["O"] = 70 }, Mechanical = 131.1, SecondsOnTarget = 23000,
+            };
+            p.DarkFrames.AddRange(new[] { 0, 0 });
+            return p;
+        }
+
+        [Test]
+        public void File_name_sits_next_to_the_plan() {
+            Assert.That(SessionProgress.FileName("2026-12-09_Chris.plan.json"), Is.EqualTo("2026-12-09_Chris.progress.json"));
+        }
+
+        [Test]
+        public void Round_trips_and_keeps_lookups_case_insensitive() {
+            var back = SessionProgress.Parse(Sample().ToJson())!;
+            Assert.That(back.Matches("2026-12-09_chris.plan.json", "2026-12-09"), Is.True);
+            Assert.That(back.Matches("2026-12-09_Chris.plan.json", "2026-12-10"), Is.False);
+            var t = back.Targets["stdr 36 for chris"];
+            Assert.That(t.Lights["h"], Is.EqualTo(120));
+            Assert.That(t.Mechanical, Is.EqualTo(131.1));
+            Assert.That(back.LightsTotal, Is.EqualTo(190));
+            Assert.That(back.IsEmpty, Is.False);
+            Assert.That(back.Describe(), Is.EqualTo("StDr 36 for Chris: 190 light(s)"));
+        }
+
+        [Test]
+        public void Unreadable_or_empty_progress_is_ignored() {
+            Assert.That(SessionProgress.Parse("not json"), Is.Null);
+            Assert.That(SessionProgress.Parse("{}")!.IsEmpty, Is.True);
+        }
+
+        [Test]
+        public void A_progress_file_is_not_taken_for_a_plan() {
+            var dir = Directory.CreateTempSubdirectory().FullName;
+            File.WriteAllText(Path.Combine(dir, "2026-12-09_Chris.plan.json"), "{}");
+            File.WriteAllText(Path.Combine(dir, "2026-12-09_Chris.progress.json"), Sample().ToJson());
+            Assert.That(Path.GetFileName(PlanLocator.Find(dir, new DateOnly(2026, 12, 9))), Is.EqualTo("2026-12-09_Chris.plan.json"));
+        }
+    }
 }

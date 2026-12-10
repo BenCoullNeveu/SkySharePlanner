@@ -26,7 +26,10 @@ namespace SkyShare.Planner.Runtime {
 
         private static void OnImageSaved(object? sender, ImageSavedEventArgs e) {
             try {
-                if (!string.Equals(e.MetaData?.Image?.ImageType, "LIGHT", StringComparison.OrdinalIgnoreCase)) return;
+                if (!string.Equals(e.MetaData?.Image?.ImageType, "LIGHT", StringComparison.OrdinalIgnoreCase)) {
+                    PlanStore.SaveSoon(); // darks / bias: keep the saved progress current (restart recovery)
+                    return;
+                }
                 var target = e.MetaData?.Target?.Name;
                 if (string.IsNullOrWhiteSpace(target)) return;
                 var filter = !string.IsNullOrWhiteSpace(e.Filter) ? e.Filter : e.MetaData?.FilterWheel?.Filter ?? "?";

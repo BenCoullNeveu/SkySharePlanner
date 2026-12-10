@@ -110,7 +110,14 @@ namespace SkyShare.Planner.Sequencer {
             // and the session manifest all use the real filter names.
             var renames = filterResolver.ResolveAll(plan, filters);
 
-            PlanStore.Set(plan, path, options); // status events go next to this plan from here on
+            var resumed = PlanStore.Set(plan, path, options); // status events go next to this plan from here on
+            if (resumed is not null) {
+                // NINA restarted mid-session (or the sequence was started again): carry on from the saved progress.
+                StatusReporter.Warn("session_resumed",
+                    $"resuming tonight's session after a restart (progress saved {resumed.SavedUtc.ToLocalTime():HH:mm}): {resumed.Describe()}",
+                    new { saved_utc = resumed.SavedUtc, resumed = resumed.Resumed, lights = resumed.LightsTotal });
+                PlanStore.SaveNow(); // records the resume count
+            }
             if (renames.Count > 0)
                 StatusReporter.Report("filters_mapped", "filters matched to the NINA profile: " +
                                       string.Join(", ", renames.Select(r => $"{r.From} → {r.To}")));

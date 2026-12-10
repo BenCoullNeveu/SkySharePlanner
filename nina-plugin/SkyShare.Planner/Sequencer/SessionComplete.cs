@@ -68,6 +68,7 @@ namespace SkyShare.Planner.Sequencer {
                 return;
             }
 
+            PlanStore.SaveNow(); // final counts, in case NINA restarts and runs the night again
             try {
                 var (flatSets, flatsSkipped) = PlanStore.FlatResults();
                 var manifest = SessionManifestBuilder.Build(
