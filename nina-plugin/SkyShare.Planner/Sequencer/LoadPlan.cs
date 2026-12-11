@@ -118,6 +118,8 @@ namespace SkyShare.Planner.Sequencer {
                     new { saved_utc = resumed.SavedUtc, resumed = resumed.Resumed, lights = resumed.LightsTotal });
                 PlanStore.SaveNow(); // records the resume count
             }
+            var root = SequenceTree.Root(this);
+            await CheckLocationAndTimes(root);
             if (renames.Count > 0)
                 StatusReporter.Report("filters_mapped", "filters matched to the NINA profile: " +
                                       string.Join(", ", renames.Select(r => $"{r.From} → {r.To}")));
@@ -129,7 +131,6 @@ namespace SkyShare.Planner.Sequencer {
             // Fill in SkyShare Targets and a flats preview now, so tonight's blocks are
             // visible from the start. The flats preview assumes every target runs; the
             // real flats replace it when SkyShare Flats runs, after imaging.
-            var root = SequenceTree.Root(this);
 
             // The session container first: on a calibration night it swaps out When Safe /
             // When Unsafe (and the SkyShare Targets inside), on an imaging night it puts them back.
@@ -174,6 +175,7 @@ namespace SkyShare.Planner.Sequencer {
                 }
             StatusReporter.Report("plan_loaded", LoadedSummary, new {
                 night = plan.Night, client = plan.Client, clients = FillPlanner.Clients(plan),
+                profile = profileService.ActiveProfile.Name, profile_id = profileService.ActiveProfile.Id,
                 fill = plan.Fill.Mode,
                 targets = plan.Targets.Select(t => t.Name),
                 darks = plan.Darks.Sets.Count,
@@ -182,6 +184,48 @@ namespace SkyShare.Planner.Sequencer {
 
             if (o.SendNightPreview) await NightPreview.Publish(plan, path, profileService, o.EstimateSettings,
                                                            o.SendFramingPreview ? cameraMediator : null);
+        }
+
+        /// <summary>
+        /// The profile must have the observatory location, and the sequence's sun-event times
+        /// (Wait for Time / Loop until Time on dusk, dawn...) must have been worked out for it.
+        /// They are fixed when NINA loads the sequence, so a sequence loaded under another
+        /// profile keeps that profile's times even after Switch Profile. Recompute and report;
+        /// never fails the night.
+        /// </summary>
+        private async Task CheckLocationAndTimes(NINA.Sequencer.Container.ISequenceContainer? root) {
+            var profile = profileService.ActiveProfile;
+            var a = profile.AstrometrySettings;
+            if (ClockCheck.LocationUnset(a.Latitude, a.Longitude)) {
+                StatusReporter.Error("location_missing",
+                    $"the active NINA profile \"{profile.Name}\" has no observatory location (0°, 0°), so dusk, dawn and " +
+                    "altitude limits are wrong tonight. NINA probably started under the wrong profile: start it with " +
+                    "--profileid, or set the location in this profile.",
+                    new { profile = profile.Name, profile_id = profile.Id });
+                return; // the times below would be checked against 0°, 0° too
+            }
+            if (root is null) return;
+
+            try {
+                var changes = await SequenceTimeGuard.Check(root);
+                if (changes.Count == 0) return;
+                var details = string.Join("; ", changes.Select(SequenceTimeGuard.Describe));
+                var data = new {
+                    profile = profile.Name, latitude = a.Latitude, longitude = a.Longitude,
+                    items = changes.Select(c => new { c.Item, c.Source, was = c.Was.ToString(@"hh\:mm"), now = c.Now.ToString(@"hh\:mm"), c.Fixed }),
+                };
+                var failed = changes.Where(c => !c.Fixed).ToList();
+                if (failed.Count == 0)
+                    StatusReporter.Warn("sequence_times_fixed",
+                        $"{changes.Count} time(s) in the sequence had been worked out for another location (the sequence was " +
+                        $"probably loaded under another NINA profile); recomputed for \"{profile.Name}\": {details}", data);
+                else
+                    StatusReporter.Error("sequence_times_wrong",
+                        $"{failed.Count} time(s) in the sequence don't match this site and could not be recomputed, so the night " +
+                        $"may stop at the wrong time. Reload the sequence under the profile \"{profile.Name}\": {details}", data);
+            } catch (Exception e) {
+                Logger.Warning($"[SkyShare] sequence time check failed: {e}");
+            }
         }
 
         private static void Fail(string @event, string message) {

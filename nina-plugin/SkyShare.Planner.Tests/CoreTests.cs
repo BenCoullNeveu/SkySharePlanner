@@ -1232,4 +1232,28 @@ namespace SkyShare.Planner.Tests {
             Assert.That(Path.GetFileName(PlanLocator.Find(dir, new DateOnly(2026, 12, 9))), Is.EqualTo("2026-12-09_Chris.plan.json"));
         }
     }
+
+    public class ClockCheckTests {
+        private static TimeSpan T(int h, int m) => new TimeSpan(h, m, 0);
+
+        [Test]
+        public void Measures_the_short_way_round_midnight() {
+            Assert.That(ClockCheck.MinutesApart(T(23, 55), T(0, 5)), Is.EqualTo(10));
+            Assert.That(ClockCheck.MinutesApart(T(6, 1), T(22, 34)), Is.EqualTo(447));
+        }
+
+        [Test]
+        public void Times_from_another_location_differ_a_day_old_one_does_not() {
+            Assert.That(ClockCheck.Differs(T(22, 34), T(6, 1)), Is.True);   // 2026-12-10: dawn for 0°, 0° vs Texas
+            Assert.That(ClockCheck.Differs(T(23, 49), T(7, 26)), Is.True);  // sunrise
+            Assert.That(ClockCheck.Differs(T(6, 0), T(6, 1)), Is.False);    // loaded the day before
+        }
+
+        [Test]
+        public void Zero_zero_is_an_unset_location() {
+            Assert.That(ClockCheck.LocationUnset(0, 0), Is.True);
+            Assert.That(ClockCheck.LocationUnset(30.5, -97.7), Is.False);
+            Assert.That(ClockCheck.LocationUnset(0, -97.7), Is.False);
+        }
+    }
 }
